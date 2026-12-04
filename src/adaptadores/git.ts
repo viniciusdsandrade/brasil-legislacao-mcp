@@ -2,7 +2,7 @@ import { mkdir, stat } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { FORMATO_LOG_AUTORIA } from '../core/autoria.js';
 import { ErroLeis } from '../core/erros.js';
-import type { Mudanca, RepositorioGit } from '../core/portas.js';
+import type { ArquivoDaArvore, Mudanca, RepositorioGit } from '../core/portas.js';
 import { ErroProcesso, executar, fluxo, type ResultadoProcesso } from './processo.js';
 
 export interface OpcoesGit {
@@ -145,6 +145,24 @@ export class GitLocal implements RepositorioGit {
     }
     const objeto = resultado.saida.trim();
     return resultado.codigo === 0 && COMMIT.test(objeto) ? objeto : null;
+  }
+
+  async listarArquivos(arvore: string): Promise<ArquivoDaArvore[]> {
+    validarCommit(arvore);
+    // O clone parcial já tem todas as árvores: listar os arquivos não baixa nenhum blob.
+    const saida = await this.git(['ls-tree', '-r', '-z', arvore]);
+    const arquivos: ArquivoDaArvore[] = [];
+    for (const entrada of saida.split('\0')) {
+      // Cada entrada tem a forma "<modo> <tipo> <objeto>\t<caminho>". Com -r, as subpastas não
+      // aparecem, só os arquivos delas. Um submódulo tem o tipo commit e fica de fora.
+      const tabulacao = entrada.indexOf('\t');
+      if (tabulacao < 0) continue;
+      const [, tipo, objeto] = entrada.slice(0, tabulacao).split(' ');
+      if (tipo === 'blob' && objeto !== undefined && COMMIT.test(objeto)) {
+        arquivos.push({ caminho: entrada.slice(tabulacao + 1), objeto });
+      }
+    }
+    return arquivos;
   }
 
   async lerObjeto(objeto: string): Promise<string> {

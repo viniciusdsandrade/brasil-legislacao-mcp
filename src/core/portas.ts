@@ -129,6 +129,14 @@ export interface Mudanca {
   caminho: string;
 }
 
+/** Arquivo dentro de uma árvore do git. */
+export interface ArquivoDaArvore {
+  /** Caminho relativo à árvore. */
+  caminho: string;
+  /** Identificador do conteúdo do arquivo. */
+  objeto: string;
+}
+
 /** Operações git do comando sync. */
 export interface RepositorioGit {
   existe(): Promise<boolean>;
@@ -144,8 +152,13 @@ export interface RepositorioGit {
   buscar(): Promise<string>;
   /** Avança o ramo local até o commit, só por fast-forward, e traz os arquivos das pastas do checkout. */
   avancar(commit: string): Promise<void>;
-  /** Identificador do conteúdo de um arquivo num commit, ou null quando o arquivo não existe. Não baixa o conteúdo. */
+  /**
+   * Identificador do conteúdo de um arquivo num commit, ou null quando o arquivo não existe. Não baixa o conteúdo.
+   * Para uma pasta, é o identificador da árvore dela.
+   */
   objetoDoArquivo(commit: string, caminho: string): Promise<string | null>;
+  /** Arquivos de uma árvore, em qualquer nível, cada um com o identificador do conteúdo. Lê só árvores, sem baixar blobs. */
+  listarArquivos(arvore: string): Promise<ArquivoDaArvore[]>;
   /** Conteúdo de um objeto, mesmo fora do checkout. No clone parcial, baixa só esse objeto. */
   lerObjeto(objeto: string): Promise<string>;
   head(): Promise<string>;

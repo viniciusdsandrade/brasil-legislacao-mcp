@@ -9,6 +9,15 @@ import type { Pendencia } from './tipos.js';
  */
 export const CAMINHO_DO_REGISTRO_DE_PENDENCIAS = 'scripts/dados/pendencias-integralidade-publicadas.json';
 
+/**
+ * Pasta que substitui o arquivo único do registro. Ela tem um arquivo JSON por pasta do acervo,
+ * com o nome dos dois primeiros componentes do caminho das normas (estaduais/GO.json,
+ * federal/decretos.json); um caminho de dois componentes, como federal/a.md, vai para federal.json.
+ * Cada arquivo tem o formato do arquivo único. Um commit sem a pasta, anterior à divisão ou de um
+ * fork, ainda tem o arquivo único.
+ */
+export const PASTA_DO_REGISTRO_DE_PENDENCIAS = 'scripts/dados/pendencias-integralidade-publicadas';
+
 const MAX_ESTADO = 120;
 const MAX_MOTIVO = 1_000;
 const MAX_CRITERIO = 600;
@@ -59,6 +68,29 @@ export function lerRegistroDePendencias(conteudo: string): RegistroDePendencias 
     });
   }
   return { data: dataIso(registro['data']), criterio: textoLimitado(registro['criterio'], MAX_CRITERIO), pendentes };
+}
+
+/**
+ * Junta os arquivos da pasta do registro, na ordem dada, que é a dos caminhos. As pendências
+ * seguem essa ordem, e um caminho repetido vale uma vez: fica o primeiro. A data é a mais
+ * recente, e o critério é o primeiro que existe.
+ */
+export function juntarRegistrosDePendencias(registros: readonly RegistroDePendencias[]): RegistroDePendencias {
+  const vistos = new Set<string>();
+  const pendentes: Pendencia[] = [];
+  let data: string | null = null;
+  let criterio: string | null = null;
+  for (const registro of registros) {
+    // As datas têm a forma AAAA-MM-DD: a ordem do texto é a do tempo.
+    if (registro.data !== null && (data === null || registro.data > data)) data = registro.data;
+    criterio ??= registro.criterio;
+    for (const pendencia of registro.pendentes) {
+      if (vistos.has(pendencia.caminho)) continue;
+      vistos.add(pendencia.caminho);
+      pendentes.push(pendencia);
+    }
+  }
+  return { data, criterio, pendentes };
 }
 
 const DIFERENCA_DE_CARACTERES = /unicode|decodificac/;
