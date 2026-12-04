@@ -7,10 +7,10 @@ import { AcervoLocal } from '../src/adaptadores/acervo-local.js';
 import { RipgrepLocal } from '../src/adaptadores/ripgrep.js';
 import { abrirIndiceEscrita, type IndiceSqlite } from '../src/adaptadores/sqlite/indice.js';
 import { registroDaNorma, vigenciaNaFonte } from '../src/core/indexacao.js';
-import { avisoDaPendencia, lerRegistroDePendencias } from '../src/core/integralidade.js';
+import { avisoDaPendencia, juntarRegistrosDePendencias, lerRegistroDePendencias } from '../src/core/integralidade.js';
 import { ServicoLeis } from '../src/core/servico.js';
 import { VERSAO_ESQUEMA } from '../src/core/sincronizacao.js';
-import type { RegistroNorma } from '../src/core/tipos.js';
+import type { Pendencia, RegistroNorma } from '../src/core/tipos.js';
 
 type Objeto = Record<string, unknown>;
 
@@ -209,6 +209,23 @@ describe('registro de pendências de integralidade', () => {
       criterio: null,
       pendentes: [{ caminho: SEM_VIGOR, estado: 'pendente', motivo: '' }],
     });
+  });
+
+  it('junta os arquivos da pasta do registro na ordem dada: caminho repetido vale uma vez, data mais recente e primeiro critério', () => {
+    const pendencia = (caminho: string, motivo: string): Pendencia => ({ caminho, estado: 'pendente', motivo });
+    expect(
+      juntarRegistrosDePendencias([
+        { data: '2026-11-20', criterio: null, pendentes: [pendencia(SEM_VIGOR, 'primeiro arquivo')] },
+        { data: null, criterio: 'Critério do segundo arquivo.', pendentes: [pendencia(REVOGADA, 'segundo arquivo'), pendencia(SEM_VIGOR, 'repetido')] },
+        { data: '2026-12-01', criterio: 'Critério do terceiro arquivo.', pendentes: [] },
+        { data: '2026-11-25', criterio: null, pendentes: [pendencia(FORA_DO_INDICE, 'quarto arquivo')] },
+      ]),
+    ).toEqual({
+      data: '2026-12-01',
+      criterio: 'Critério do segundo arquivo.',
+      pendentes: [pendencia(SEM_VIGOR, 'primeiro arquivo'), pendencia(REVOGADA, 'segundo arquivo'), pendencia(FORA_DO_INDICE, 'quarto arquivo')],
+    });
+    expect(juntarRegistrosDePendencias([])).toEqual({ data: null, criterio: null, pendentes: [] });
   });
 
   it('monta o aviso com o motivo do registro e sem afirmar que falta texto', () => {
