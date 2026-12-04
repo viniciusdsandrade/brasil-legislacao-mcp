@@ -7,6 +7,7 @@ import { LeitorDoClone } from '../src/adaptadores/acervo-local.js';
 import { GitLocal } from '../src/adaptadores/git.js';
 import { abrirIndiceEscrita, type IndiceSqlite } from '../src/adaptadores/sqlite/indice.js';
 import { montarConsultaFts } from '../src/core/consulta-fts.js';
+import { ErroLeis } from '../src/core/erros.js';
 import type { LeitorArquivos } from '../src/core/portas.js';
 import { sincronizar, type RelatorioSync } from '../src/core/sincronizacao.js';
 import { CAMINHO_CDC, CAMINHO_SP_1880, PASTA_FIXTURES } from './apoio.js';
@@ -15,6 +16,11 @@ const CAMINHO_SP_1880_ANTIGO = 'estaduais/SP/leis-ordinarias/sem-ano/lei-1-sem-a
 const CAMINHO_CC = 'federal/leis-ordinarias/2002/lei-10406-2002-01-10.md';
 const CAMINHO_MP = 'federal/medidas-provisorias/2001/mpv-2200-2-2001-08-24.md';
 const CAMINHO_NOVA = 'federal/leis-ordinarias/2003/lei-10741-2003-10-01.md';
+// O registro de pendências de integralidade no acervo: o arquivo único e a pasta que o substitui.
+const CAMINHO_DO_REGISTRO = 'scripts/dados/pendencias-integralidade-publicadas.json';
+const PASTA_DO_REGISTRO = 'scripts/dados/pendencias-integralidade-publicadas';
+const CRITERIO = 'Textos preservados; integralidade não validada.';
+const CAMINHO_MG = 'estaduais/MG/decretos/1970/dec-1-1970.md';
 
 describe('sincronização com um repositório git local', () => {
   let raiz: string;
@@ -34,6 +40,13 @@ describe('sincronização com um repositório git local', () => {
     const destino = join(origem, caminhoNaOrigem);
     mkdirSync(dirname(destino), { recursive: true });
     copyFileSync(join(PASTA_FIXTURES, fixture), destino);
+  };
+
+  /** Grava um arquivo na origem: o texto dado ou o JSON do valor. */
+  const gravarNaOrigem = (caminho: string, conteudo: unknown): void => {
+    const destino = join(origem, caminho);
+    mkdirSync(dirname(destino), { recursive: true });
+    writeFileSync(destino, typeof conteudo === 'string' ? conteudo : JSON.stringify(conteudo, null, 2));
   };
 
   const commitar = (mensagem: string, autor = 'Acervo <acervo@example.com>', data = '2026-10-20T12:00:00Z'): void => {
@@ -58,6 +71,32 @@ describe('sincronização com um repositório git local', () => {
       },
       { remoto, ramo: 'main', escopo, corpo },
     );
+  };
+
+  /** Sync do escopo federal que guarda os avisos do log e os dados deles. ajustar troca métodos do git do sync. */
+  const syncComAvisos = async (
+    ajustar: (git: GitLocal) => void = () => undefined,
+  ): Promise<{ relatorio: RelatorioSync; avisos: string[]; dados: Array<Record<string, unknown>> }> => {
+    const remoto = `file://${origem}`;
+    const avisos: string[] = [];
+    const dados: Array<Record<string, unknown>> = [];
+    const gitDoSync = new GitLocal({ binario: 'git', diretorio: clone, remoto, ramo: 'main' });
+    ajustar(gitDoSync);
+    const relatorio = await sincronizar(
+      {
+        git: gitDoSync,
+        gravador: indice,
+        leitor: new LeitorDoClone(clone),
+        relogio: { agora: () => new Date() },
+        log: (nivel, mensagem, extra) => {
+          if (nivel !== 'aviso') return;
+          avisos.push(mensagem);
+          dados.push(extra ?? {});
+        },
+      },
+      { remoto, ramo: 'main', escopo: ['federal'], corpo: [] },
+    );
+    return { relatorio, avisos, dados };
   };
 
   beforeAll(() => {
@@ -274,17 +313,12 @@ describe('sincronização com um repositório git local', () => {
   });
 
   it('grava as pendências de integralidade do registro do acervo, só relê o registro quando ele muda e não para quando a leitura falha', async () => {
-    const caminhoDoRegistro = 'scripts/dados/pendencias-integralidade-publicadas.json';
-    const criterio = 'Textos preservados; integralidade não validada.';
-    const gravarRegistro = (data: string, pendentes: unknown[]): void => {
-      mkdirSync(dirname(join(origem, caminhoDoRegistro)), { recursive: true });
-      writeFileSync(join(origem, caminhoDoRegistro), JSON.stringify({ data, criterio, pendentes }, null, 2));
-    };
+    const gravarRegistro = (data: string, pendentes: unknown[]): void => gravarNaOrigem(CAMINHO_DO_REGISTRO, { data, criterio: CRITERIO, pendentes });
     // Pendências inventadas para o teste: o registro real não lista as normas das fixtures.
     gravarRegistro('2026-11-01', [
       { path: CAMINHO_CC, sha256_md: 'abc', estado: 'pendencia_de_teste', motivo: 'Pendência inventada para o teste.', evidencia: {} },
       // Uma norma fora do escopo deste sync continua no registro.
-      { path: 'estaduais/MG/decretos/1970/dec-1-1970.md', estado: 'pendencia_de_teste', motivo: 'Outra pendência inventada.' },
+      { path: CAMINHO_MG, estado: 'pendencia_de_teste', motivo: 'Outra pendência inventada.' },
       { path: '../fora-do-acervo.md', estado: 'x', motivo: 'y' },
     ]);
     commitar('Acrescenta o registro de pendências de integralidade');
@@ -296,32 +330,12 @@ describe('sincronização com um repositório git local', () => {
       motivo: 'Pendência inventada para o teste.',
     });
     expect(indice.contarPendencias({ esfera: 'federal' })).toBe(1);
-    expect(indice.resumoDasPendencias()).toEqual({ data: '2026-11-01', criterio, total: 2 });
+    expect(indice.resumoDasPendencias()).toEqual({ data: '2026-11-01', criterio: CRITERIO, total: 2 });
     // O registro fica fora das pastas de normas: o sync lê o objeto do git, sem pôr a pasta scripts no disco.
     expect(existsSync(join(clone, 'scripts'))).toBe(false);
 
     const semMudancas = await sync(['federal']);
     expect(semMudancas).toMatchObject({ modo: 'sem_mudancas', pendencias: 2 });
-
-    const remoto = `file://${origem}`;
-    const syncComAvisos = async (ajustar: (git: GitLocal) => void = () => undefined): Promise<{ relatorio: RelatorioSync; avisos: string[] }> => {
-      const avisos: string[] = [];
-      const gitDoSync = new GitLocal({ binario: 'git', diretorio: clone, remoto, ramo: 'main' });
-      ajustar(gitDoSync);
-      const relatorio = await sincronizar(
-        {
-          git: gitDoSync,
-          gravador: indice,
-          leitor: new LeitorDoClone(clone),
-          relogio: { agora: () => new Date() },
-          log: (nivel, mensagem) => {
-            if (nivel === 'aviso') avisos.push(mensagem);
-          },
-        },
-        { remoto, ramo: 'main', escopo: ['federal'], corpo: [] },
-      );
-      return { relatorio, avisos };
-    };
 
     // O registro muda, mas a leitura do objeto falha (sem rede, por exemplo): o sync termina, as
     // pendências do índice ficam como estavam e o sync seguinte lê o registro de novo.
@@ -332,10 +346,10 @@ describe('sincronização com um repositório git local', () => {
     });
     expect(semLeitura.relatorio).toMatchObject({ modo: 'incremental', pendencias: 2 });
     expect(semLeitura.avisos).toEqual([expect.stringContaining('não foi possível ler o registro de pendências')]);
-    expect(indice.resumoDasPendencias()).toEqual({ data: '2026-11-01', criterio, total: 2 });
+    expect(indice.resumoDasPendencias()).toEqual({ data: '2026-11-01', criterio: CRITERIO, total: 2 });
     const comLeitura = await sync(['federal']);
     expect(comLeitura).toMatchObject({ modo: 'incremental', gravadas: 0, pendencias: 1 });
-    expect(indice.resumoDasPendencias()).toEqual({ data: '2026-11-05', criterio, total: 1 });
+    expect(indice.resumoDasPendencias()).toEqual({ data: '2026-11-05', criterio: CRITERIO, total: 1 });
 
     // O acervo valida o texto e tira a norma do registro: a pendência sai do índice.
     gravarRegistro('2026-11-07', []);
@@ -343,14 +357,161 @@ describe('sincronização com um repositório git local', () => {
     const depois = await sync(['federal']);
     expect(depois).toMatchObject({ modo: 'incremental', pendencias: 0 });
     expect(indice.pendenciaDe(CAMINHO_CC)).toBeNull();
-    expect(indice.resumoDasPendencias()).toEqual({ data: '2026-11-07', criterio, total: 0 });
+    expect(indice.resumoDasPendencias()).toEqual({ data: '2026-11-07', criterio: CRITERIO, total: 0 });
 
     // Um registro ilegível não derruba o sync: fica sem pendências.
-    writeFileSync(join(origem, caminhoDoRegistro), 'isto não é JSON');
+    gravarNaOrigem(CAMINHO_DO_REGISTRO, 'isto não é JSON');
     commitar('Quebra o registro');
     const quebrado = await syncComAvisos();
     expect(quebrado.relatorio).toMatchObject({ pendencias: 0 });
     expect(quebrado.avisos).toEqual([expect.stringContaining('não tem o formato esperado')]);
     expect(indice.resumoDasPendencias()).toEqual({ data: null, criterio: null, total: 0 });
+  });
+
+  it('lista os arquivos de uma árvore com o identificador de cada um, sem baixar o conteúdo', async () => {
+    const pasta = 'scripts/arvore-de-teste';
+    // Um nome com espaço e acento: com -z, o ls-tree não põe aspas nem escapes no caminho.
+    const arquivos = ['b.json', 'a/c d ç.json', 'a/e.txt'];
+    arquivos.forEach((arquivo, i) => gravarNaOrigem(`${pasta}/${arquivo}`, { arquivo: i }));
+    commitar('Acrescenta uma árvore de teste');
+    const objetoNaOrigem = (caminho: string): string => git(origem, ['rev-parse', `HEAD:${caminho}`]).trim();
+    const local = new GitLocal({ binario: 'git', diretorio: clone, remoto: `file://${origem}`, ramo: 'main' });
+    // Só o fetch: o clone recebe os commits e as árvores, sem o conteúdo dos arquivos.
+    const commit = await local.buscar();
+    const arvore = await local.objetoDoArquivo(commit, pasta);
+    expect(arvore).toBe(objetoNaOrigem(pasta));
+    expect(await local.listarArquivos(arvore ?? '')).toEqual([
+      { caminho: 'a/c d ç.json', objeto: objetoNaOrigem(`${pasta}/a/c d ç.json`) },
+      { caminho: 'a/e.txt', objeto: objetoNaOrigem(`${pasta}/a/e.txt`) },
+      { caminho: 'b.json', objeto: objetoNaOrigem(`${pasta}/b.json`) },
+    ]);
+    // A lista não baixou o conteúdo. O rev-list com --missing não busca o que falta.
+    const ausentes = git(clone, ['rev-list', '--objects', '--missing=print', commit]).split('\n');
+    for (const arquivo of arquivos) expect(ausentes, arquivo).toContain(`?${objetoNaOrigem(`${pasta}/${arquivo}`)}`);
+    // O identificador é validado antes de ir para o git.
+    await expect(local.listarArquivos('--output=x')).rejects.toThrow(ErroLeis);
+  });
+
+  it('lê o registro de pendências dividido em pastas: junta os arquivos, conta uma vez o caminho repetido e fica com a data mais recente', async () => {
+    // O arquivo único continua no commit, com outro conteúdo: a pasta vale mais que ele.
+    gravarNaOrigem(CAMINHO_DO_REGISTRO, {
+      data: '2026-12-04',
+      criterio: 'Critério do arquivo único.',
+      pendentes: [{ path: CAMINHO_CC, estado: 'pendencia_de_teste', motivo: 'Pendência do arquivo único.' }],
+    });
+    // Pendências inventadas para o teste. Na ordem dos caminhos, estaduais/MG.json vem antes de federal/leis-ordinarias.json.
+    gravarNaOrigem(`${PASTA_DO_REGISTRO}/estaduais/MG.json`, {
+      data: '2026-12-03',
+      pendentes: [
+        { path: CAMINHO_MG, sha256_md: 'abc', estado: 'pendencia_de_teste', motivo: 'Pendência inventada de MG.', evidencia: {} },
+        { path: CAMINHO_CC, estado: 'pendencia_de_teste', motivo: 'Primeira ocorrência do caminho.' },
+      ],
+    });
+    gravarNaOrigem(`${PASTA_DO_REGISTRO}/federal/leis-ordinarias.json`, {
+      data: '2026-12-01',
+      criterio: CRITERIO,
+      pendentes: [
+        { path: CAMINHO_CC, estado: 'outro_estado', motivo: 'Segunda ocorrência do caminho.' },
+        { path: CAMINHO_CDC, estado: 'pendencia_de_teste', motivo: 'Pendência inventada para o teste.' },
+      ],
+    });
+    // Um arquivo que não termina em .json fica de fora.
+    gravarNaOrigem(`${PASTA_DO_REGISTRO}/LEIA-ME.md`, 'Um arquivo por pasta do acervo.\n');
+    commitar('Divide o registro de pendências de integralidade em pastas');
+    const relatorio = await sync(['federal']);
+    expect(relatorio).toMatchObject({ modo: 'incremental', gravadas: 0, pendencias: 3 });
+    // Um caminho repetido vale uma vez: fica o primeiro na ordem dos caminhos.
+    expect(indice.pendenciaDe(CAMINHO_CC)).toEqual({ caminho: CAMINHO_CC, estado: 'pendencia_de_teste', motivo: 'Primeira ocorrência do caminho.' });
+    expect(indice.pendenciaDe(CAMINHO_MG)).toMatchObject({ motivo: 'Pendência inventada de MG.' });
+    expect(indice.contarPendencias({ esfera: 'federal' })).toBe(2);
+    // A data é a mais recente dos arquivos, e o critério é o primeiro que existe.
+    expect(indice.resumoDasPendencias()).toEqual({ data: '2026-12-03', criterio: CRITERIO, total: 3 });
+    // A pasta também fica fora do checkout.
+    expect(existsSync(join(clone, 'scripts'))).toBe(false);
+  });
+
+  it('não lê a pasta do registro de novo quando a árvore dela não mudou', async () => {
+    // Só o arquivo único muda. Com a pasta no commit, o sync não olha o arquivo único.
+    gravarNaOrigem(CAMINHO_DO_REGISTRO, {
+      data: '2026-12-04',
+      criterio: 'Critério do arquivo único.',
+      pendentes: [{ path: CAMINHO_CC, estado: 'pendencia_de_teste', motivo: 'Pendência do arquivo único, atualizada.' }],
+    });
+    commitar('Atualiza o arquivo único do registro');
+    let leituras = 0;
+    const { relatorio, avisos } = await syncComAvisos((gitDoSync) => {
+      const listar = gitDoSync.listarArquivos.bind(gitDoSync);
+      const ler = gitDoSync.lerObjeto.bind(gitDoSync);
+      gitDoSync.listarArquivos = (arvore) => {
+        leituras += 1;
+        return listar(arvore);
+      };
+      gitDoSync.lerObjeto = (objeto) => {
+        leituras += 1;
+        return ler(objeto);
+      };
+    });
+    expect(relatorio).toMatchObject({ modo: 'incremental', pendencias: 3 });
+    expect(leituras).toBe(0);
+    expect(avisos).toEqual([]);
+    expect(indice.resumoDasPendencias()).toEqual({ data: '2026-12-03', criterio: CRITERIO, total: 3 });
+  });
+
+  it('mantém as pendências do índice quando um arquivo da pasta não tem o formato esperado ou não se lê', async () => {
+    const anteriores = { data: '2026-12-03', criterio: CRITERIO, total: 3 };
+    // O arquivo de MG muda, mas o federal quebra: nada do registro novo entra no índice.
+    gravarNaOrigem(`${PASTA_DO_REGISTRO}/estaduais/MG.json`, { data: '2026-12-05', criterio: CRITERIO, pendentes: [] });
+    gravarNaOrigem(`${PASTA_DO_REGISTRO}/federal/leis-ordinarias.json`, { data: '2026-12-05' });
+    commitar('Quebra um arquivo do registro de pendências');
+    // O identificador da pasta não é gravado: o sync seguinte lê a pasta de novo e avisa de novo.
+    for (const modo of ['incremental', 'sem_mudancas']) {
+      const quebrado = await syncComAvisos();
+      expect(quebrado.relatorio).toMatchObject({ modo, pendencias: 3 });
+      expect(quebrado.avisos).toEqual([expect.stringContaining('não tem o formato esperado')]);
+      expect(quebrado.dados).toEqual([{ arquivo: `${PASTA_DO_REGISTRO}/federal/leis-ordinarias.json` }]);
+      expect(indice.resumoDasPendencias()).toEqual(anteriores);
+      expect(indice.pendenciaDe(CAMINHO_MG)).not.toBeNull();
+    }
+
+    // O arquivo volta ao formato esperado, mas a leitura de um objeto falha (sem rede, por exemplo).
+    gravarNaOrigem(`${PASTA_DO_REGISTRO}/federal/leis-ordinarias.json`, {
+      data: '2026-12-05',
+      pendentes: [{ path: CAMINHO_CC, estado: 'pendencia_de_teste', motivo: 'Pendência inventada para o teste.' }],
+    });
+    commitar('Conserta o arquivo do registro de pendências');
+    const semLeitura = await syncComAvisos((gitDoSync) => {
+      gitDoSync.lerObjeto = () => Promise.reject(new Error('git cat-file falhou: sem rede'));
+    });
+    expect(semLeitura.relatorio).toMatchObject({ modo: 'incremental', pendencias: 3 });
+    expect(semLeitura.avisos).toEqual([expect.stringContaining('não foi possível ler o registro de pendências')]);
+    expect(semLeitura.dados).toEqual([{ arquivo: `${PASTA_DO_REGISTRO}/estaduais/MG.json`, erro: 'git cat-file falhou: sem rede' }]);
+    expect(indice.resumoDasPendencias()).toEqual(anteriores);
+
+    // Com a leitura de volta, o sync lê a pasta inteira, no mesmo commit.
+    const comLeitura = await sync(['federal']);
+    expect(comLeitura).toMatchObject({ modo: 'incremental', gravadas: 0, pendencias: 1 });
+    expect(indice.pendenciaDe(CAMINHO_MG)).toBeNull();
+    expect(indice.resumoDasPendencias()).toEqual({ data: '2026-12-05', criterio: CRITERIO, total: 1 });
+  });
+
+  it('volta ao arquivo único quando o commit não tem a pasta do registro', async () => {
+    git(origem, ['rm', '-r', '-q', PASTA_DO_REGISTRO]);
+    commitar('Volta ao registro de pendências em um arquivo só');
+    const relatorio = await sync(['federal']);
+    expect(relatorio).toMatchObject({ modo: 'incremental', pendencias: 1 });
+    expect(indice.pendenciaDe(CAMINHO_CC)).toMatchObject({ motivo: 'Pendência do arquivo único, atualizada.' });
+    expect(indice.resumoDasPendencias()).toEqual({ data: '2026-12-04', criterio: 'Critério do arquivo único.', total: 1 });
+
+    // Sem a pasta e sem o arquivo, as pendências saem do índice, com um aviso.
+    git(origem, ['rm', '-q', CAMINHO_DO_REGISTRO]);
+    commitar('Remove o registro de pendências');
+    const semRegistro = await syncComAvisos();
+    expect(semRegistro.relatorio).toMatchObject({ modo: 'incremental', pendencias: 0 });
+    expect(semRegistro.avisos).toEqual([expect.stringContaining('o commit não tem o registro de pendências')]);
+    expect(indice.resumoDasPendencias()).toEqual({ data: null, criterio: null, total: 0 });
+    // O sync seguinte não avisa de novo.
+    const deNovo = await syncComAvisos();
+    expect(deNovo.relatorio).toMatchObject({ modo: 'sem_mudancas', pendencias: 0 });
+    expect(deNovo.avisos).toEqual([]);
   });
 });
