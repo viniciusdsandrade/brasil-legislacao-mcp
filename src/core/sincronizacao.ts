@@ -10,8 +10,14 @@ import {
 } from './caminho.js';
 import { ErroLeis, mensagemDe } from './erros.js';
 import { registroDaNorma } from './indexacao.js';
-import { CAMINHO_DO_REGISTRO_DE_PENDENCIAS, lerRegistroDePendencias, type RegistroDePendencias } from './integralidade.js';
-import type { GravadorIndice, LeitorArquivos, Mudanca, Relogio, RepositorioGit } from './portas.js';
+import {
+  CAMINHO_DO_REGISTRO_DE_PENDENCIAS,
+  juntarRegistrosDePendencias,
+  lerRegistroDePendencias,
+  PASTA_DO_REGISTRO_DE_PENDENCIAS,
+  type RegistroDePendencias,
+} from './integralidade.js';
+import type { ArquivoDaArvore, GravadorIndice, LeitorArquivos, Mudanca, Relogio, RepositorioGit } from './portas.js';
 import type { RegistroAutoria, RegistroNorma } from './tipos.js';
 
 /**
@@ -203,17 +209,68 @@ interface PendenciasDoSync {
 }
 
 /**
+ * Lê os arquivos .json da pasta do registro de pendências, em ordem de caminho, e junta os
+ * registros deles. Quando um arquivo não se lê ou não tem o formato esperado, avisa e devolve
+ * null: apagar todas as pendências por causa de um arquivo seria pior que manter as do índice.
+ */
+async function lerPastaDoRegistro(deps: DependenciasSync, arvore: string): Promise<RegistroDePendencias | null> {
+  const manter = (mensagem: string, dados: Record<string, unknown> = {}): null => {
+    deps.log('aviso', `${mensagem}: as pendências do índice não mudaram`, dados);
+    return null;
+  };
+  let arquivos: ArquivoDaArvore[];
+  try {
+    arquivos = (await deps.git.listarArquivos(arvore)).filter((arquivo) => arquivo.caminho.endsWith('.json'));
+  } catch (erro) {
+    return manter('não foi possível listar a pasta do registro de pendências de integralidade', { erro: mensagemDe(erro) });
+  }
+  if (arquivos.length === 0) return manter('a pasta do registro de pendências de integralidade não tem nenhum arquivo .json');
+  arquivos.sort((a, b) => (a.caminho < b.caminho ? -1 : a.caminho > b.caminho ? 1 : 0));
+  deps.log('info', 'lendo o registro de pendências de integralidade', { arquivos: arquivos.length });
+  const registros: RegistroDePendencias[] = [];
+  for (const arquivo of arquivos) {
+    const caminho = `${PASTA_DO_REGISTRO_DE_PENDENCIAS}/${arquivo.caminho}`;
+    let conteudo: string;
+    try {
+      conteudo = await deps.git.lerObjeto(arquivo.objeto);
+    } catch (erro) {
+      return manter('não foi possível ler o registro de pendências de integralidade', { arquivo: caminho, erro: mensagemDe(erro) });
+    }
+    const registro = lerRegistroDePendencias(conteudo);
+    if (registro === null) {
+      return manter('um arquivo do registro de pendências de integralidade não tem o formato esperado', { arquivo: caminho });
+    }
+    registros.push(registro);
+  }
+  return juntarRegistrosDePendencias(registros);
+}
+
+/**
  * Grava no índice o registro de pendências de integralidade do acervo. O registro fica fora das
  * pastas de normas: o sync compara o identificador do conteúdo, que vem das árvores, e só lê o
- * arquivo quando ele mudou.
+ * registro quando ele mudou. O registro é a pasta com um arquivo por pasta do acervo; num commit
+ * sem a pasta, anterior à divisão ou de um fork, é o arquivo único.
  */
 async function sincronizarPendencias(deps: DependenciasSync, commit: string): Promise<PendenciasDoSync> {
   const { gravador } = deps;
   const semMudanca: PendenciasDoSync = { total: Number(gravador.lerMeta('pendencias_total') ?? '0'), mudou: false, meta: {} };
-  const objeto = (await deps.git.objetoDoArquivo(commit, CAMINHO_DO_REGISTRO_DE_PENDENCIAS)) ?? '';
-  if (objeto === (gravador.lerMeta('pendencias_objeto') ?? '')) return semMudanca;
+  // Na pasta, o identificador é o da árvore: muda quando qualquer arquivo dela muda.
+  const arvore = await deps.git.objetoDoArquivo(commit, PASTA_DO_REGISTRO_DE_PENDENCIAS);
+  const objeto = arvore ?? (await deps.git.objetoDoArquivo(commit, CAMINHO_DO_REGISTRO_DE_PENDENCIAS)) ?? '';
+  const anterior = gravador.lerMeta('pendencias_objeto') ?? '';
+  if (objeto === anterior) return semMudanca;
   let registro: RegistroDePendencias | null = null;
-  if (objeto !== '') {
+  if (arvore !== null) {
+    registro = await lerPastaDoRegistro(deps, arvore);
+    // O identificador não é gravado, e por isso o próximo sync lê a pasta de novo.
+    if (registro === null) return semMudanca;
+  } else if (objeto === '') {
+    // O índice tinha um registro, e o commit não tem nem a pasta nem o arquivo único.
+    deps.log('aviso', 'o commit não tem o registro de pendências de integralidade: as pendências saem do índice', {
+      pasta: PASTA_DO_REGISTRO_DE_PENDENCIAS,
+      arquivo: CAMINHO_DO_REGISTRO_DE_PENDENCIAS,
+    });
+  } else {
     deps.log('info', 'lendo o registro de pendências de integralidade');
     let conteudo: string;
     try {
