@@ -152,6 +152,10 @@ After the ports in `src/core/portas.ts` are stable, three agents can do WP3, WP4
 | Provision labels with partial Markdown emphasis | `src/core/dispositivos.ts` | `test/nucleo.test.ts` |
 | Legal force from the source in items, notices and the `revogada` filter | `src/core/indexacao.ts`, `src/core/servico.ts`, `src/adaptadores/sqlite/indice.ts` | `test/vigencia.test.ts` |
 | Pending integrity from the registry of the corpus | `src/core/integralidade.ts`, `src/core/sincronizacao.ts` | `test/vigencia.test.ts`, `test/sincronizacao.test.ts` |
+| Classes of pending integrity, and norms without the text of the act | `src/core/integralidade.ts`, `src/core/servico.ts` | `test/integralidade.test.ts` |
+| Body search without struck text in the two engines | `src/core/tachado.ts`, `src/core/servico.ts` | `test/busca-tachado.test.ts` |
+| Class of the text version from `versao_texto` | `src/core/versao-texto.ts` | `test/versao-texto.test.ts` |
+| Status of the source from `situacao` or `situacao_fonte` | `src/core/documento.ts`, `src/core/indexacao.ts` | `test/situacao-fonte.test.ts` |
 | SQLite FTS5 with `remove_diacritics 2` | `src/adaptadores/sqlite/indice.ts` | `test/indice.test.ts` |
 | Separate, incremental and idempotent sync | `src/core/sincronizacao.ts` | `test/sincronizacao.test.ts` |
 | Logs on stderr only | `src/log.ts` | `test/arquitetura.test.ts` |
