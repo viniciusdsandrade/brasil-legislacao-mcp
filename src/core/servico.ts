@@ -26,7 +26,7 @@ import { ErroLeis } from './erros.js';
 import { avisoDaPendencia } from './integralidade.js';
 import { caracteresDoOrcamento, normalizarOrcamento } from './orcamento.js';
 import type { Acervo, BuscaTextual, ConsultaIndice, OcorrenciaTexto } from './portas.js';
-import { arrumarParaExibir, linhaSoTachada, removerTachado, semMarcasDeTachado } from './tachado.js';
+import { arrumarParaExibir, linhaSoTachada, ocorrenciaSemTachado, removerTachado, semMarcasDeTachado } from './tachado.js';
 import { dataIso, fnv1a, ordinal, slug, truncar } from './texto.js';
 import {
   DIMENSOES,
@@ -54,6 +54,11 @@ const TETO_CONTAGEM = 10_000;
 const MAX_ARQUIVOS_RIPGREP = 20_000;
 /** Até este número de normas no filtro, a busca no texto lê só os arquivos do filtro. */
 const MAX_CANDIDATOS_DO_INDICE = 2_000;
+/** Arquivos lidos ao mesmo tempo na conferência das redações tachadas. */
+const LEITURAS_SIMULTANEAS = 16;
+/** Caminhos citados no aviso das normas que só casam em redação tachada. */
+const EXEMPLOS_SO_NO_TACHADO = 3;
+const MAX_TRECHO = 300;
 const RESERVA_METADADOS = 2_000;
 
 export type Formato = 'resumido' | 'completo';
@@ -396,6 +401,16 @@ function caberItens(resposta: Resposta, itens: Item[], maximoCaracteres: number)
 
 type Resolucao = { norma: Norma; avisos: string[] } | { candidatos: Norma[]; mensagem: string };
 
+/** Resultado da conferência das redações tachadas na busca no texto. */
+interface ConferenciaDoTachado {
+  /** As normas que casam fora do tachado, na ordem em que chegaram. */
+  normas: Norma[];
+  /** Linha que casa fora do tachado, para cada norma com tachado que ficou. */
+  trechos: Map<string, OcorrenciaTexto>;
+  /** Caminhos das normas que só casam em redação tachada. */
+  soNoTachado: string[];
+}
+
 export class ServicoLeis {
   private readonly orcamento: number;
 
@@ -437,7 +452,7 @@ export class ServicoLeis {
     let aproximado = false;
     let motor: 'fts5' | 'ripgrep' | 'filtro';
     const trechos = new Map<string, OcorrenciaTexto>();
-    let avisoParcial: string | null = null;
+    const avisos: string[] = [];
     if (texto !== undefined && alcance === 'texto' && !corpoCobre) {
       if (pastasBusca.length === 0) throw this.foraDoEscopo(recorte, estado);
       const padroes = padroesDaBusca(texto);
@@ -445,15 +460,28 @@ export class ServicoLeis {
       const alvos = this.alvosDaBuscaTextual(indice, estado, filtro, pastasBusca);
       const encontrados = await this.deps.buscaTextual.arquivos({ padroes, alvos, maxArquivos: MAX_ARQUIVOS_RIPGREP });
       const porCaminho = new Map(indice.porCaminhos(encontrados.caminhos, filtro).map((norma): [string, Norma] => [norma.caminho, norma]));
-      const ordenadas = encontrados.caminhos.map((caminho) => porCaminho.get(caminho)).filter((norma): norma is Norma => norma !== undefined);
+      const casadas = encontrados.caminhos.map((caminho) => porCaminho.get(caminho)).filter((norma): norma is Norma => norma !== undefined);
+      // O ripgrep lê o arquivo inteiro, e o FTS5 indexa o corpo sem as redações tachadas: a conferência iguala os dois.
+      const conferidas = await this.conferirTachado(casadas, padroes);
+      const ordenadas = conferidas.normas;
       total = ordenadas.length;
       aproximado = encontrados.parcial;
       if (encontrados.parcial) {
-        avisoParcial = `A busca no texto parou em ${encontrados.caminhos.length} arquivos, antes do filtro de metadados. Podem faltar normas. Refine o texto ou o filtro, ou indexe o corpo com LEIS_CORPO.`;
+        avisos.push(
+          `A busca no texto parou em ${encontrados.caminhos.length} arquivos, antes do filtro de metadados. Podem faltar normas. Refine o texto ou o filtro, ou indexe o corpo com LEIS_CORPO.`,
+        );
       }
+      if (conferidas.soNoTachado.length > 0) avisos.push(avisoSoNoTachado(conferidas.soNoTachado));
       normas = ordenadas.slice(deslocamento, deslocamento + limite + 1);
       const daPagina = normas.slice(0, limite).map((norma) => norma.caminho);
-      for (const ocorrencia of await this.deps.buscaTextual.trechos({ padroes, caminhos: daPagina })) {
+      // O trecho de uma norma com tachado vem da conferência, sem a redação antiga. O ripgrep lê os outros.
+      const semTrecho: string[] = [];
+      for (const caminho of daPagina) {
+        const conferido = conferidas.trechos.get(caminho);
+        if (conferido === undefined) semTrecho.push(caminho);
+        else trechos.set(caminho, conferido);
+      }
+      for (const ocorrencia of await this.deps.buscaTextual.trechos({ padroes, caminhos: semTrecho })) {
         if (!trechos.has(ocorrencia.caminho)) trechos.set(ocorrencia.caminho, ocorrencia);
       }
       motor = 'ripgrep';
@@ -476,7 +504,7 @@ export class ServicoLeis {
       const trecho = trechos.get(String(saida['caminho']));
       if (trecho !== undefined) {
         saida['linha'] = trecho.linha;
-        saida['trecho'] = truncar(trecho.trecho.trim(), 300);
+        saida['trecho'] = truncar(trecho.trecho.trim(), MAX_TRECHO);
       }
     }
     const resposta: Resposta = {
@@ -488,7 +516,7 @@ export class ServicoLeis {
       alcance,
       filtro: descreverFiltro(filtro),
     };
-    if (avisoParcial !== null) resposta['avisos'] = [avisoParcial];
+    if (avisos.length > 0) resposta['avisos'] = avisos;
     if (itens.length === 0) {
       resposta['mensagem'] = `Nenhuma norma encontrada. ${AVISO_AUSENCIA}`;
       resposta['cobertura'] = await this.montarCobertura(indice, estado, filtro, recorte, true);
@@ -513,6 +541,49 @@ export class ServicoLeis {
       .map((norma) => norma.caminho)
       .filter((caminho) => escopoCobre(estado.escopo, caminho))
       .sort();
+  }
+
+  /**
+   * Tira da busca no texto as normas que só casam em redação tachada, que é texto revogado ou
+   * alterado. Só as normas com tachado são lidas de novo, e o índice diz quais são. Uma norma
+   * cujo arquivo não abre fica no resultado: sem o arquivo, nada prova que ela só casa no tachado.
+   */
+  private async conferirTachado(normas: readonly Norma[], padroes: readonly string[]): Promise<ConferenciaDoTachado> {
+    const conferencia: ConferenciaDoTachado = { normas: [...normas], trechos: new Map(), soNoTachado: [] };
+    const comTachado = normas.filter((norma) => norma.temTachado);
+    if (comTachado.length === 0) return conferencia;
+    let expressoes: RegExp[];
+    try {
+      expressoes = padroes.map((padrao) => new RegExp(padrao, 'iu'));
+    } catch {
+      return conferencia;
+    }
+    const fora = new Set<string>();
+    let proxima = 0;
+    const conferir = async (): Promise<void> => {
+      for (let norma = comTachado[proxima++]; norma !== undefined; norma = comTachado[proxima++]) {
+        let conteudo: string;
+        try {
+          conteudo = await this.deps.acervo.ler(norma.caminho);
+        } catch {
+          continue;
+        }
+        const ocorrencia = ocorrenciaSemTachado(conteudo, expressoes);
+        if (ocorrencia === null) fora.add(norma.caminho);
+        else {
+          conferencia.trechos.set(norma.caminho, {
+            caminho: norma.caminho,
+            linha: ocorrencia.linha,
+            trecho: truncar(ocorrencia.trecho.trim(), MAX_TRECHO),
+          });
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(LEITURAS_SIMULTANEAS, comTachado.length) }, conferir));
+    if (fora.size === 0) return conferencia;
+    conferencia.normas = normas.filter((norma) => !fora.has(norma.caminho));
+    conferencia.soNoTachado = normas.filter((norma) => fora.has(norma.caminho)).map((norma) => norma.caminho);
+    return conferencia;
   }
 
   // -------------------------------------------------------------------------
@@ -1112,6 +1183,16 @@ export class ServicoLeis {
     if (caberItens(resposta, candidatos, this.maximoCaracteres) < resolucao.candidatos.length) resposta['truncado'] = true;
     return resposta;
   }
+}
+
+/** Aviso da busca no texto sobre as normas que ficaram de fora por só casarem em redação tachada. */
+function avisoSoNoTachado(caminhos: readonly string[]): string {
+  const exemplos = caminhos.slice(0, EXEMPLOS_SO_NO_TACHADO).join(', ');
+  const resto = caminhos.length - EXEMPLOS_SO_NO_TACHADO;
+  return (
+    `${caminhos.length} norma(s) ficaram fora do resultado porque só casam em redação tachada, que é texto revogado ou alterado: ` +
+    `${exemplos}${resto > 0 ? ` e mais ${resto}` : ''}. Use leis_obter com incluir_tachado=true para ler a redação antiga.`
+  );
 }
 
 /**
