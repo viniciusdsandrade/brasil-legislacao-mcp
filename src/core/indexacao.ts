@@ -1,7 +1,7 @@
 import { separarCabecalho } from './cabecalho.js';
 import { analisarCaminho, CAMINHO_CONSTITUICAO } from './caminho.js';
 import { normalizarNumero } from './citacao.js';
-import { analisarDocumento } from './documento.js';
+import { analisarDocumento, situacaoDoCabecalho } from './documento.js';
 import { removerTachado } from './tachado.js';
 import { dataIso, limparMarkdown, slug, textoOuNulo } from './texto.js';
 import type { RegistroNorma, VigenciaNaFonte } from './tipos.js';
@@ -110,7 +110,7 @@ export function registroDaNorma(caminho: string, conteudo: string, indexarCorpo:
     titulo: textoOuNulo(cabecalho['titulo']) ?? analise.titulo ?? caminho,
     ementa: ementa ?? analise.ementaDerivada,
     ementaDerivada: ementa === null && analise.ementaDerivada !== null,
-    situacao: textoOuNulo(cabecalho['situacao']),
+    situacao: situacaoDoCabecalho(cabecalho),
     revogada: typeof revogada === 'boolean' ? revogada : null,
     vigenciaNaFonte: vigenciaNaFonte(cabecalho['forca_legal_fonte']),
     versaoTexto,

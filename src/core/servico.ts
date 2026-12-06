@@ -362,6 +362,9 @@ function item(norma: Norma, formato: Formato): Item {
   return formato === 'completo' ? itemCompleto(norma) : itemResumido(norma);
 }
 
+/** Situações do cabeçalho que tiram a norma de vigor, no todo ou em parte. O campo é texto livre. */
+const SITUACAO_SEM_VIGOR = /revog|sem efic|cancelad|inconstitucional|n[ãa]o vigente|caduc|rejeitad|sem efeito|suspens/i;
+
 /** Avisos que valem para a norma inteira. */
 export function avisosDaNorma(norma: Norma): string[] {
   const avisos: string[] = [];
@@ -372,8 +375,9 @@ export function avisosDaNorma(norma: Norma): string[] {
     avisos.push('A fonte oficial marca esta norma como sem vigor (NotInForce). O acervo não informa o motivo nem o ato que tirou a vigência.');
   }
   if (norma.vigenciaNaFonte === 'parcial') avisos.push('A fonte oficial marca esta norma como parcialmente em vigor (PartiallyInForce).');
-  if (norma.situacao !== null && /revog|sem efic|cancelad|inconstitucional|n[ãa]o vigente|caduc|rejeitad|sem efeito|suspens/i.test(norma.situacao)) {
-    avisos.push(`Situação informada na fonte: ${norma.situacao}.`);
+  if (norma.situacao !== null && SITUACAO_SEM_VIGOR.test(norma.situacao)) {
+    // A situação do CONFAZ é uma frase e já termina em ponto.
+    avisos.push(`Situação informada na fonte: ${norma.situacao.replace(/[.\s]+$/, '')}.`);
   }
   const versao = avisoDaVersaoDoTexto(norma.versaoTexto);
   if (versao !== null) avisos.push(versao);

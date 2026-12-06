@@ -39,6 +39,15 @@ const EPIGRAFE =
 const PREAMBULO =
   /^(?:(?:o|a|os|as)\s+)?(?:prefeit|president|governador|c[âa]mara|mesa|vice|secret[áa]ri|diretor|procurador|ministr|conselho|assembl)|^fa[çc]o saber|^eu,/i;
 
+/**
+ * Situação que a fonte informa: o campo `situacao` ou, quando ele falta, o campo `situacao_fonte`.
+ * O CONFAZ só tem o segundo, com a nota que o portal põe no alto do ato: "Sem eficácia em virtude
+ * de legislação posterior.", "Revogado a partir de 01.01.16 pelo Conv. ICMS 155/15."
+ */
+export function situacaoDoCabecalho(cabecalho: Cabecalho): string | null {
+  return textoOuNulo(cabecalho['situacao']) ?? textoOuNulo(cabecalho['situacao_fonte']);
+}
+
 /** Verdadeiro quando o cabeçalho marca o texto como OCR. */
 export function ocrNoCabecalho(cabecalho: Cabecalho): boolean {
   const ocr = cabecalho['ocr'];
@@ -323,7 +332,7 @@ export function analisarDocumento(cabecalho: Cabecalho, corpo: string): AnaliseD
   const ementaCabecalho = textoOuNulo(cabecalho['ementa']);
   const derivar = (): string | null =>
     derivarEmenta(linhas, {
-      situacao: textoOuNulo(cabecalho['situacao']),
+      situacao: situacaoDoCabecalho(cabecalho),
       numero: textoOuNulo(cabecalho['numero']),
       registro: textoOuNulo(cabecalho['tribunal']) !== null,
     });

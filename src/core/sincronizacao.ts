@@ -21,12 +21,13 @@ import type { ArquivoDaArvore, GravadorIndice, LeitorArquivos, Mudanca, Relogio,
 import type { RegistroAutoria, RegistroNorma } from './tipos.js';
 
 /**
+ * Versão 5: situação que a fonte informa lida também do campo situacao_fonte (CONFAZ).
  * Versão 4: vigência segundo a fonte (forca_legal_fonte) e pendências de integralidade.
  * Versão 3: ementa dos registros de tribunal tirada das seções (Questão, Enunciado, Tese,
  * textoEmenta) ou do primeiro parágrafo do texto.
  * Versão 2: tribunal de jurisprudencia/outros-tribunais e falhas das pastas acima do escopo.
  */
-export const VERSAO_ESQUEMA = 4;
+export const VERSAO_ESQUEMA = 5;
 const TAMANHO_LOTE = 500;
 const LOTE_AUTORIA = 2_000;
 const LEITURAS_SIMULTANEAS = 16;
