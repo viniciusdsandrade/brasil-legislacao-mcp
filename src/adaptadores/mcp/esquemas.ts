@@ -50,7 +50,8 @@ export const ESQUEMA_BUSCAR: JsonSchemaType = {
       type: 'string',
       enum: ['cabecalho', 'texto'],
       default: 'cabecalho',
-      description: 'cabecalho: título e ementa. texto: corpo da norma (índice do corpo, ou ripgrep nas pastas do filtro).',
+      description:
+        'cabecalho: título e ementa. texto: corpo da norma (índice do corpo, ou ripgrep nas pastas do filtro), sem as redações tachadas.',
     },
     limite: { type: 'integer', minimum: 1, maximum: 50, default: 10, description: 'Itens por página.' },
     cursor: CURSOR,
