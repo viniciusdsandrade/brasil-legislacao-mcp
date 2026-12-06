@@ -23,7 +23,14 @@ import {
   type PosicaoPagina,
 } from './dispositivos.js';
 import { ErroLeis } from './erros.js';
-import { avisoDaPendencia } from './integralidade.js';
+import {
+  avisoDaPendencia,
+  classeDaPendencia,
+  contarPorClasse,
+  descreverClasses,
+  semTextoProprio,
+  type ClasseDePendencia,
+} from './integralidade.js';
 import { caracteresDoOrcamento, normalizarOrcamento } from './orcamento.js';
 import type { Acervo, BuscaTextual, ConsultaIndice, OcorrenciaTexto } from './portas.js';
 import { arrumarParaExibir, linhaSoTachada, ocorrenciaSemTachado, removerTachado, semMarcasDeTachado } from './tachado.js';
@@ -329,6 +336,8 @@ export function itemResumido(norma: Norma): Item {
   item['versao_texto'] = norma.versaoTexto;
   item['baixado_em'] = norma.baixadoEm;
   item['ocr'] = norma.ocr;
+  // Como a vigência, a falta do texto só entra no item compacto quando existe.
+  if (norma.semTexto) item['sem_texto'] = true;
   return item;
 }
 
@@ -365,6 +374,16 @@ export function itemCompleto(norma: Norma): Item {
 
 function item(norma: Norma, formato: Formato): Item {
   return formato === 'completo' ? itemCompleto(norma) : itemResumido(norma);
+}
+
+/**
+ * Marca no item a pendência de integralidade e a classe dela. Sem o texto do próprio ato, o item
+ * vale como norma sem texto, mesmo que o arquivo traga a ficha do catálogo ou o texto de outro ato.
+ */
+function marcarPendencia(saida: Item, classe: ClasseDePendencia): void {
+  saida['integralidade'] = 'pendente';
+  saida['pendencia'] = classe;
+  if (semTextoProprio(classe)) saida['sem_texto'] = true;
 }
 
 /** Situações do cabeçalho que tiram a norma de vigor, no todo ou em parte. O campo é texto livre. */
@@ -409,6 +428,27 @@ interface ConferenciaDoTachado {
   trechos: Map<string, OcorrenciaTexto>;
   /** Caminhos das normas que só casam em redação tachada. */
   soNoTachado: string[];
+}
+
+/** O registro diz que o arquivo não traz o texto do ato, e o arquivo tem artigos: o aviso mostra os dois fatos. */
+function avisoDeRegistroContrariado(artigos: number): string {
+  return (
+    `O arquivo tem ${artigos} artigo(s), ao contrário do que o registro de pendências diz. ` +
+    'O registro pode estar errado ou atrasado para esta norma: confira o texto na fonte oficial antes de citar.'
+  );
+}
+
+/**
+ * O arquivo não traz o texto do próprio ato: o erro diz isso, em vez de mandar conferir o número
+ * do artigo. As sugestões ficam de fora, porque os artigos do arquivo são de outro ato.
+ */
+function erroSemTextoProprio(erro: ErroLeis, classe: ClasseDePendencia): ErroLeis {
+  const oQueOArquivoTraz = classe === 'texto_de_outro_ato' ? 'o arquivo traz o texto de outro ato' : 'o arquivo não traz o texto deste ato';
+  return new ErroLeis(
+    'dispositivo_nao_encontrado',
+    `${erro.message} O registro de pendências do acervo diz que ${oQueOArquivoTraz}.`,
+    'Chame leis_obter sem o parâmetro artigo para ver o que o arquivo traz, e confira o texto na fonte oficial (campo fonte).',
+  );
 }
 
 export class ServicoLeis {
@@ -604,7 +644,13 @@ export class ServicoLeis {
     const avisos = [...resolucao.avisos, ...avisosDaNorma(norma)];
     const pendencia = indice.pendenciaDe(norma.caminho);
     const registroDePendencias = pendencia === null ? null : indice.resumoDasPendencias();
-    if (pendencia !== null) avisos.push(avisoDaPendencia(pendencia, registroDePendencias?.data ?? null));
+    const classe = pendencia === null ? null : classeDaPendencia(pendencia);
+    if (pendencia !== null && classe !== null) {
+      const aviso = avisoDaPendencia(pendencia, registroDePendencias?.data ?? null);
+      // Sem o texto do próprio ato, este aviso vem antes dos outros.
+      if (semTextoProprio(classe)) avisos.unshift(aviso);
+      else avisos.push(aviso);
+    }
     const citado = referencia.forma === 'citacao' ? referencia.dispositivo : null;
     const artigo = textoOpcional(entrada.artigo, 'artigo', 40) ?? citado?.artigo;
     // O parágrafo, o inciso e a alínea da citação são do artigo citado: com outro artigo no parâmetro, eles não valem.
@@ -622,10 +668,12 @@ export class ServicoLeis {
     const incluirTachado = booleano(entrada.incluir_tachado, 'incluir_tachado') === true;
     const cabecalhoNorma: Item = { ...item(norma, formato), uri: uriDe(norma.caminho) };
     const base: Resposta = { norma: cabecalhoNorma };
-    if (pendencia !== null) {
-      cabecalhoNorma['integralidade'] = 'pendente';
-      base['integralidade'] = { estado: pendencia.estado, motivo: pendencia.motivo, registro_de: registroDePendencias?.data ?? null };
+    if (pendencia !== null && classe !== null) {
+      marcarPendencia(cabecalhoNorma, classe);
+      base['integralidade'] = { classe, estado: pendencia.estado, motivo: pendencia.motivo, registro_de: registroDePendencias?.data ?? null };
     }
+    // Só o arquivo sem nada no corpo sai sem texto. Uma pendência de norma sem o texto do ato
+    // deixa o arquivo sair como está, com o aviso: o registro pode estar errado ou atrasado.
     if (norma.semTexto) {
       return { ...base, texto: '', avisos, aviso_legal: AVISO_LEGAL };
     }
@@ -637,6 +685,10 @@ export class ServicoLeis {
     const limpas = limpo.texto.split('\n');
     const saida = incluirTachado ? originais : limpas;
     const estrutura = estruturar(limpas);
+    if (classe === 'sem_texto_do_ato' && estrutura.artigos.length > 0) {
+      // O registro erra em poucas normas. O conflito vai logo depois do aviso do registro, que é o primeiro.
+      avisos.splice(1, 0, avisoDeRegistroContrariado(estrutura.artigos.length));
+    }
     if (!incluirTachado && limpo.removidos > 0) {
       avisos.push(`${limpo.removidos} trecho(s) tachado(s) omitido(s): redações antigas ou revogadas. Use incluir_tachado=true para vê-los.`);
     }
@@ -664,7 +716,9 @@ export class ServicoLeis {
         try {
           noTachado = localizarDispositivo(estruturar(originais.map(semMarcasDeTachado)), pedidoDispositivo);
         } catch {
-          throw erro;
+          // Quando o registro diz que falta o texto e o arquivo tem artigos, o erro comum já serve: o artigo pedido não está entre eles.
+          const semOTexto = classe === 'texto_de_outro_ato' || (classe === 'sem_texto_do_ato' && estrutura.artigos.length === 0);
+          throw semOTexto ? erroSemTextoProprio(erro, classe) : erro;
         }
         if (!incluirTachado) {
           throw new ErroLeis(
@@ -853,9 +907,11 @@ export class ServicoLeis {
     // A cobertura resumida explica um resultado vazio: a integralidade das normas que existem não entra nela.
     const registroDePendencias = indice.resumoDasPendencias();
     const pendentesNoRecorte = resumida || registroDePendencias.total === 0 ? 0 : indice.contarPendencias(filtroDoRecorte);
+    // As classes dizem o que falta: em parte das normas falta o texto do ato, não só um anexo.
+    const pendentesPorClasse = pendentesNoRecorte === 0 ? [] : contarPorClasse(indice.contarPendenciasPorMotivo(filtroDoRecorte));
     if (pendentesNoRecorte > 0) {
       lacunas.push(
-        `${pendentesNoRecorte} norma(s) do recorte com integralidade pendente no registro do acervo: o texto está preservado, mas ainda não foi validado como completo.`,
+        `${pendentesNoRecorte} norma(s) do recorte com integralidade pendente no registro do acervo: ${descreverClasses(pendentesPorClasse)}.`,
       );
     }
     for (const resumo of falhas) {
@@ -902,6 +958,7 @@ export class ServicoLeis {
       falhas,
       integralidade: {
         pendentes_no_recorte: pendentesNoRecorte,
+        por_classe: pendentesPorClasse,
         pendentes_no_registro: registroDePendencias.total,
         registro_de: registroDePendencias.data,
         criterio: registroDePendencias.criterio,
@@ -1162,12 +1219,15 @@ export class ServicoLeis {
     return this.escolher(achadas, `Constituição do Estado de ${uf}`, estado, false, null);
   }
 
-  /** Itens de saída, com a marca das normas que o registro de pendências de integralidade lista. */
+  /** Itens de saída, com a marca e a classe das normas que o registro de pendências de integralidade lista. */
   private itens(indice: ConsultaIndice, normas: readonly Norma[], formato: Formato): Item[] {
-    const pendentes = new Set(indice.caminhosComPendencia(normas.map((norma) => norma.caminho)));
+    const pendencias = new Map(
+      indice.pendenciasDosCaminhos(normas.map((norma) => norma.caminho)).map((pendencia) => [pendencia.caminho, pendencia] as const),
+    );
     return normas.map((norma) => {
       const saida = item(norma, formato);
-      if (pendentes.has(norma.caminho)) saida['integralidade'] = 'pendente';
+      const pendencia = pendencias.get(norma.caminho);
+      if (pendencia !== undefined) marcarPendencia(saida, classeDaPendencia(pendencia));
       return saida;
     });
   }

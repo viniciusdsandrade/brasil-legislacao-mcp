@@ -1,6 +1,7 @@
 import type {
   Autoria,
   Contagem,
+  ContagemDePendencias,
   Dimensao,
   EstadoIndice,
   FiltroNormas,
@@ -50,10 +51,12 @@ export interface ConsultaIndice {
   contarComAutoria(): number;
   /** Pendência de integralidade de uma norma no registro do acervo, ou null. */
   pendenciaDe(caminho: string): Pendencia | null;
-  /** Dos caminhos dados, os que têm pendência de integralidade. */
-  caminhosComPendencia(caminhos: readonly string[]): string[];
+  /** Pendências de integralidade dos caminhos dados. Um caminho sem pendência fica de fora. */
+  pendenciasDosCaminhos(caminhos: readonly string[]): Pendencia[];
   /** Normas do índice com pendência de integralidade dentro de um filtro. */
   contarPendencias(filtro: FiltroNormas): number;
+  /** As mesmas normas, contadas por estado e motivo do registro. */
+  contarPendenciasPorMotivo(filtro: FiltroNormas): ContagemDePendencias[];
   /** Data, critério e total do registro de pendências que o sync gravou. */
   resumoDasPendencias(): ResumoPendencias;
 }

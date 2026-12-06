@@ -9,6 +9,7 @@ import {
   VIGENCIAS_NA_FONTE,
   type Autoria,
   type Contagem,
+  type ContagemDePendencias,
   type Dimensao,
   type Esfera,
   type EstadoIndice,
@@ -571,13 +572,14 @@ export class IndiceSqlite implements ConsultaIndice, GravadorIndice {
     );
   }
 
-  caminhosComPendencia(caminhos: readonly string[]): string[] {
-    const saida: string[] = [];
+  pendenciasDosCaminhos(caminhos: readonly string[]): Pendencia[] {
+    const saida: Pendencia[] = [];
     for (let i = 0; i < caminhos.length; i += 400) {
       const fatia = caminhos.slice(i, i + 400);
       const marcas = fatia.map(() => '?').join(',');
-      const linhas = this.db.prepare<string[], { caminho: string }>(`SELECT caminho FROM pendencias WHERE caminho IN (${marcas})`).all(...fatia);
-      for (const linha of linhas) saida.push(linha.caminho);
+      saida.push(
+        ...this.db.prepare<string[], Pendencia>(`SELECT caminho, estado, motivo FROM pendencias WHERE caminho IN (${marcas})`).all(...fatia),
+      );
     }
     return saida;
   }
@@ -590,6 +592,17 @@ export class IndiceSqlite implements ConsultaIndice, GravadorIndice {
         .prepare<Parametro[], { total: number }>(`SELECT count(*) AS total FROM pendencias p JOIN normas n ON n.caminho = p.caminho ${onde}`)
         .get(...parametros)?.total ?? 0
     );
+  }
+
+  contarPendenciasPorMotivo(filtro: FiltroNormas): ContagemDePendencias[] {
+    const { sql, parametros } = condicoes(filtro);
+    const onde = sql.length > 0 ? `WHERE ${sql.join(' AND ')}` : '';
+    return this.db
+      .prepare<Parametro[], ContagemDePendencias>(
+        `SELECT p.estado AS estado, p.motivo AS motivo, count(*) AS quantidade FROM pendencias p JOIN normas n ON n.caminho = p.caminho ${onde}
+         GROUP BY p.estado, p.motivo ORDER BY quantidade DESC, p.estado, p.motivo`,
+      )
+      .all(...parametros);
   }
 
   resumoDasPendencias(): ResumoPendencias {

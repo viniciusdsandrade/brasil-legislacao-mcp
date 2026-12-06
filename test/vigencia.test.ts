@@ -324,18 +324,23 @@ describe('vigência e integralidade no índice e nas ferramentas', () => {
     expect(indice.pendenciaDe(SEM_VIGOR)).toEqual({ caminho: SEM_VIGOR, ...PENDENCIA_DO_DECRETO });
     expect(indice.pendenciaDe(FORA_DO_INDICE)).toEqual({ caminho: FORA_DO_INDICE, ...PENDENCIA_DE_CARACTERES });
     expect(indice.pendenciaDe(NAO_REVOGADA)).toBeNull();
-    expect(indice.caminhosComPendencia([NAO_REVOGADA, SEM_VIGOR, REVOGADA])).toEqual([SEM_VIGOR]);
+    expect(indice.pendenciasDosCaminhos([NAO_REVOGADA, SEM_VIGOR, REVOGADA])).toEqual([{ caminho: SEM_VIGOR, ...PENDENCIA_DO_DECRETO }]);
     // O registro tem duas normas; só uma está no índice.
     expect(indice.resumoDasPendencias()).toEqual({ data: '2026-11-01', criterio: REGISTRO.criterio, total: 2 });
     expect(indice.contarPendencias({})).toBe(1);
     expect(indice.contarPendencias({ esfera: 'federal', tipoChave: 'leis-ordinarias' })).toBe(0);
+    // A contagem por motivo só tem as normas do índice, como a contagem simples.
+    expect(indice.contarPendenciasPorMotivo({})).toEqual([{ ...PENDENCIA_DO_DECRETO, quantidade: 1 }]);
+    expect(indice.contarPendenciasPorMotivo({ esfera: 'federal', tipoChave: 'leis-ordinarias' })).toEqual([]);
   });
 
   it('leis_buscar marca a vigência e a integralidade nos itens compactos', async () => {
     const resposta = await servico.buscar({ esfera: 'federal', limite: 10 });
     const itens = new Map(lista(resposta['itens']).map((item) => [String(item['caminho']), item]));
-    expect(itens.get(SEM_VIGOR)).toMatchObject({ vigencia_na_fonte: 'sem vigor', integralidade: 'pendente' });
+    expect(itens.get(SEM_VIGOR)).toMatchObject({ vigencia_na_fonte: 'sem vigor', integralidade: 'pendente', pendencia: 'anexo_ausente' });
     expect(itens.get(SEM_VIGOR)).not.toHaveProperty('revogada');
+    // A pendência de um anexo não tira o texto do ato: o item não vira norma sem texto.
+    expect(itens.get(SEM_VIGOR)).not.toHaveProperty('sem_texto');
     expect(itens.get(REVOGADA)).toMatchObject({ revogada: true });
     expect(itens.get(REVOGADA)).not.toHaveProperty('vigencia_na_fonte');
     // Sem informação, o item compacto não leva nenhum dos campos.
@@ -343,18 +348,32 @@ describe('vigência e integralidade no índice e nas ferramentas', () => {
       expect(itens.get(caminho)).not.toHaveProperty('revogada');
       expect(itens.get(caminho)).not.toHaveProperty('vigencia_na_fonte');
       expect(itens.get(caminho)).not.toHaveProperty('integralidade');
+      expect(itens.get(caminho)).not.toHaveProperty('pendencia');
     }
     const emVigor = await servico.buscar({ esfera: 'federal', revogada: false });
     expect(lista(emVigor['itens']).map((item) => item['caminho']).sort()).toEqual([SEM_INFORMACAO, NAO_REVOGADA].sort());
     const completo = await servico.buscar({ numero: '95732', formato: 'completo' });
-    expect(lista(completo['itens'])[0]).toMatchObject({ revogada: null, vigencia_na_fonte: 'sem vigor', integralidade: 'pendente' });
+    expect(lista(completo['itens'])[0]).toMatchObject({
+      revogada: null,
+      vigencia_na_fonte: 'sem vigor',
+      integralidade: 'pendente',
+      pendencia: 'anexo_ausente',
+      sem_texto: false,
+    });
   });
 
   it('leis_obter avisa que a fonte marca a norma como sem vigor e que a integralidade está pendente', async () => {
     const resposta = await servico.obter({ referencia: 'Decreto 95.732/1988', artigo: '1' });
-    expect(objeto(resposta['norma'])).toMatchObject({ caminho: SEM_VIGOR, vigencia_na_fonte: 'sem vigor', integralidade: 'pendente' });
-    expect(resposta['integralidade']).toEqual({ ...PENDENCIA_DO_DECRETO, registro_de: '2026-11-01' });
+    expect(objeto(resposta['norma'])).toMatchObject({
+      caminho: SEM_VIGOR,
+      vigencia_na_fonte: 'sem vigor',
+      integralidade: 'pendente',
+      pendencia: 'anexo_ausente',
+    });
+    expect(resposta['integralidade']).toEqual({ classe: 'anexo_ausente', ...PENDENCIA_DO_DECRETO, registro_de: '2026-11-01' });
     const avisos = textos(resposta['avisos']);
+    // Com o texto do ato no arquivo, o aviso de integralidade vem depois dos avisos da norma.
+    expect(avisos.at(-1)).toBe(avisoDaPendencia({ caminho: SEM_VIGOR, ...PENDENCIA_DO_DECRETO }, '2026-11-01'));
     expect(avisos).toContainEqual(expect.stringContaining('A fonte oficial marca esta norma como sem vigor (NotInForce)'));
     expect(avisos).toContainEqual(expect.stringContaining('Integralidade pendente: o registro de pendências do acervo de 2026-11-01 lista esta norma'));
     expect(avisos).toContainEqual(expect.stringContaining('pode não trazer um anexo'));
@@ -410,13 +429,16 @@ describe('vigência e integralidade no índice e nas ferramentas', () => {
     const resposta = await servico.cobertura({ esfera: 'federal' });
     expect(resposta['integralidade']).toEqual({
       pendentes_no_recorte: 1,
+      por_classe: [{ classe: 'anexo_ausente', quantidade: 1 }],
       pendentes_no_registro: 2,
       registro_de: '2026-11-01',
       criterio: REGISTRO.criterio,
     });
-    expect(textos(resposta['lacunas'])).toContainEqual(expect.stringContaining('1 norma(s) do recorte com integralidade pendente'));
+    expect(textos(resposta['lacunas'])).toContainEqual(
+      '1 norma(s) do recorte com integralidade pendente no registro do acervo: 1 com anexo, suplemento ou outro objeto que pode faltar.',
+    );
     const leis = await servico.cobertura({ esfera: 'federal', tipo: 'lei' });
-    expect(objeto(leis['integralidade'])['pendentes_no_recorte']).toBe(0);
+    expect(objeto(leis['integralidade'])).toMatchObject({ pendentes_no_recorte: 0, por_classe: [] });
     expect(textos(leis['lacunas']).join(' ')).not.toContain('integralidade pendente');
     // A cobertura resumida explica um resultado vazio: a integralidade das normas que existem não entra nela.
     const vazia = await servico.buscar({ texto: 'palavraquenaoexiste', esfera: 'federal' });

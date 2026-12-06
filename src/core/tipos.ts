@@ -115,8 +115,9 @@ export interface EstadoIndice {
 }
 
 /**
- * Norma que o registro de pendências de integralidade do acervo lista: o texto está
- * preservado, mas ainda não foi validado como completo.
+ * Norma que o registro de pendências de integralidade do acervo lista: o arquivo ainda não foi
+ * validado como completo. O estado diz o que falta: um anexo, uma imagem, parte do texto ou o
+ * texto inteiro do ato.
  */
 export interface Pendencia {
   caminho: string;
@@ -124,6 +125,13 @@ export interface Pendencia {
   estado: string;
   /** Motivo, nas palavras do registro. */
   motivo: string;
+}
+
+/** Quantas normas de um filtro têm a mesma pendência no registro: o mesmo estado e o mesmo motivo. */
+export interface ContagemDePendencias {
+  estado: string;
+  motivo: string;
+  quantidade: number;
 }
 
 /** Dados gerais do registro de pendências gravado no índice. */
