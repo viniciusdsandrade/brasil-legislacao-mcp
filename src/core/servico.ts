@@ -40,6 +40,7 @@ import {
   type Norma,
   type VigenciaNaFonte,
 } from './tipos.js';
+import { avisoDaVersaoDoTexto } from './versao-texto.js';
 import { chaveDeTipo, ehPastaCanonica, rotuloDeChave } from './vocabulario.js';
 
 export const AVISO_LEGAL =
@@ -374,11 +375,8 @@ export function avisosDaNorma(norma: Norma): string[] {
   if (norma.situacao !== null && /revog|sem efic|cancelad|inconstitucional|n[ãa]o vigente|caduc|rejeitad|sem efeito|suspens/i.test(norma.situacao)) {
     avisos.push(`Situação informada na fonte: ${norma.situacao}.`);
   }
-  if (norma.versaoTexto === null) {
-    avisos.push('A fonte não informa a versão do texto.');
-  } else if (!/compilad|atualizad|vigente|consolidad/i.test(norma.versaoTexto)) {
-    avisos.push(`O texto não é a versão compilada (versao_texto: "${norma.versaoTexto}"); alterações posteriores podem faltar.`);
-  }
+  const versao = avisoDaVersaoDoTexto(norma.versaoTexto);
+  if (versao !== null) avisos.push(versao);
   if (norma.ementaDerivada) avisos.push('A ementa veio do próprio texto, porque o cabeçalho não tem ementa.');
   return avisos;
 }
