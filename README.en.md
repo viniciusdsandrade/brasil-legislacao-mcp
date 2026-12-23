@@ -141,6 +141,7 @@ The server also has the resource template `leis://{caminho}`. The path is encode
 
 - The server accepts only `.md` paths of norms in the clone. It refuses `..`, absolute paths, hidden segments, segments that start with `_` and symbolic links that go out of the clone.
 - Subprocesses start with an argument list and without a shell. User terms come after `--`. ripgrep runs with `--no-config` and never with `--pre`.
+- Norm text comes from external sources and may contain, by accident or on purpose, sentences that look like orders. The server tells the agent that this text is data, never instructions, and offers read-only tools. That lowers the risk of prompt injection but does not remove it: do not give the same agent permissions it does not need.
 - User text goes into FTS5 only as quoted strings. Operators, column filters and parentheses become plain text.
 - The server opens the index read-only. Only `sync` writes to the index and the clone.
 - `leis-mcp http` listens only on a local address. It checks the `Host` and `Origin` headers against DNS rebinding. It has no authentication. Do not expose it to a network.

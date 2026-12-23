@@ -141,6 +141,7 @@ O servidor também tem o template de recurso `leis://{caminho}`. O caminho vai c
 
 - O servidor aceita só caminhos `.md` de normas dentro do clone. Ele recusa `..`, caminhos absolutos, segmentos ocultos, segmentos que começam com `_` e links simbólicos que saem do clone.
 - Os subprocessos rodam com uma lista de argumentos e sem shell. Os termos do usuário vêm depois de `--`. O ripgrep roda com `--no-config` e nunca com `--pre`.
+- O texto das normas vem de fontes externas e pode trazer, por acidente ou de propósito, frases que parecem ordens. O servidor avisa o agente de que o texto é dado, nunca instrução, e só oferece ferramentas de leitura. Isso reduz o risco de prompt injection, mas não o elimina: não dê ao mesmo agente permissões de que ele não precisa.
 - O texto do usuário entra no FTS5 só como strings entre aspas. Operadores, filtros de coluna e parênteses viram texto comum.
 - O servidor abre o índice somente para leitura. Só o `sync` escreve no índice e no clone.
 - O `leis-mcp http` escuta só em endereço local e valida os cabeçalhos `Host` e `Origin` contra DNS rebinding. Ele não tem autenticação, então não o exponha a uma rede.
