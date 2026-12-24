@@ -143,7 +143,7 @@ The parser finds articles (`Art.`, `Artigo`), paragraphs (`§`, `Parágrafo úni
 
 ### D12. Tool contract
 
-The tools are `leis_buscar`, `leis_obter`, `leis_facetas`, `leis_cobertura` and `leis_autoria`. All have `readOnlyHint` and `idempotentHint`. The analysis gave these changes to the first contract:
+The tools are `leis_buscar`, `leis_obter`, `leis_relacoes` (D32), `leis_facetas`, `leis_cobertura` and `leis_autoria`. All have `readOnlyHint` and `idempotentHint`. The analysis gave these changes to the first contract:
 
 1. `leis_buscar` has the parameter `alcance` (`cabecalho` or `texto`). `cabecalho` searches the title and the summary. `texto` searches the body.
 2. `leis_obter` has the parameters `bloco`, `esfera` and `uf`, because a number and a year are not unique across spheres. Without a sphere, a citation prefers the federal norm and tells about the other matches. When the result is from another sphere, the result has a notice. The notice also tells when the federal sphere is not in the local scope. A citation of a state constitution has no number: the UF, from the citation or from the parameter `uf`, selects the norm in the folder `constituicao` of the UF.
@@ -342,14 +342,59 @@ The collector of CONFAZ writes the note that the portal puts at the top of an ac
 
 1. The status of a norm is now the key `situacao` or, when the header does not have it, the key `situacao_fonte`. No other folder of the corpus has `situacao_fonte`.
 2. The item shows the status in `situacao`. `leis_obter` gives the notice of the status as before, when the text of the status tells that the norm is not in force. All 896 acts get the notice.
-3. The filter `revogada` does not change (D25): it does not read the status, because the status is free text. The 159 acts stay in the result of `revogada: false`, and the item shows the status.
+3. The filter `revogada` does not change (D25; D33 replaces this rule for `situacao`, but not for `situacao_fonte`): it does not read the status, because the status is free text. The 159 acts stay in the result of `revogada: false`, and the item shows the status.
 4. The derived summary (D8) does not use the line of the status. Before, 7 acts of CONFAZ without `ementa` had the note of the status as their summary.
 
 The index schema has version 5 for this change, so the sync makes an index of version 4 again from the local clone.
+
+### D32. Relations between norms
+
+In December 2026 the corpus got the relations between norms: which norm revokes, changes, adds to, regulates, rectifies, consolidates, succeeds, converts or mentions another one. They are in `federal/_relacoes/<kind>/<decade>.jsonl` (from the base of the Senate) and in `estaduais/_relacoes/<UF>.jsonl` (read by a program from the text of the state norms). On 2026-12-24 there are 118 files with 363,460 pairs of norms. The website of the corpus uses them for its notices, but the server did not read them. Thus an agent could read the original text of an act and not know that a later act changed it.
+
+1. The sync adds the folders `_relacoes` of the spheres in the scope to the sparse checkout. They are the only `_` folders in the checkout (D22). Thus git gets their contents in one request.
+2. The index keeps the git identifier of each file of relations, and the sync reads only the files that changed. For the states, it reads only the files of the states in the scope. For the federal sphere it reads all files, because a decree can revoke a law of a different folder. When a file cannot be read or has a different format, the relations in the index stay and the next sync tries again.
+3. The index has one row for each pair of norms, with the types in a bit mask and the provisions as JSON. A norm can be in a relation without being in the corpus or in the scope. The result then has `titulo: null` and `fora_do_indice: true`.
+4. The new tool `leis_relacoes` gives the list in the two directions, from the newest to the oldest, with a filter for the type and for the article. `leis_obter` gives a count, the notices and, for one article, the last five norms that changed it.
+5. The notices use the rules of the website:
+   - A revocation without a provision is of the full norm only when the norm is not in force or is a state norm. For a federal norm that is in force in the base, the part is not known.
+   - The norm that revoked is the first one that is not a provisional measure. If there are only provisional measures, it is the last one, because they were issued again each month until 2001.
+   - For compiled text, only the changes after the date of the copy count. For original text, all changes count. For text of an uncertain version, the notice tells that the text can be without them.
+   - When the corpus checked the text in the website of the Planalto after the change (`texto_conferido_em`), the notice is softer.
+6. The base does not have all relations. Each result tells this, and an empty result tells that it does not prove that the relation does not exist.
+
+With the federal folders of the main kinds, one state and the jurisprudence (202,974 norms), the sync reads the 92 files of relations in about 10 seconds. A page of `leis_relacoes` takes some milliseconds, and 0.13 s for the norm that acts on the most norms (11,770 in this index).
+
+### D33. One rule for "not in force"
+
+D25 and D31 kept the status out of the filter `revogada`. The corpus then got more fields: `vigente_fonte` (`false` in more than 7,000 norms that had no notice), and the status `Cancelado` in 346 records of jurisprudence that the filter did not see. The notice of the status had the opposite problem: it read the word `revogação` in `Sem revogação expressa` and gave a wrong notice for about 255,000 norms.
+
+1. The index has the column `sem_vigor`. The rule is the function `sem_vigor` of `scripts/catalogo_site.py`, so the server and the website give the same answer: `revogada: true`, `vigente_fonte: false`, `NotInForce` without `revogada: false`, or a `situacao` that starts with a word such as `Revogado`, `Cancelado` or `Declarada inconstitucional` and does not have `parcial`. The filter `revogada` reads only this column.
+2. `situacao_fonte` stays out of the rule, because the note of CONFAZ is often about one clause.
+3. `revogada: false` with `NotInForce` is an exception that a person checked in the corpus: the revocation was undone. The result tells this and gives `observacao_fonte`.
+4. The notice of the status ignores the negated forms. On 2026-12-24, only two federal norms still show `Não consta revogação expressa`, and in both the source marks the norm as not in force.
+5. `leis_obter` gives notices for the header fields `observacao_fonte`, `evidencia_revogacao`, `publicacoes_posteriores` and `anexos_nao_transcritos`, and for the notes that the converters write in the body, also when the client reads only one article.
+
+### D34. Text without invisible letters and with part of the CPF hidden
+
+The website of the corpus removes the letters that a person cannot see but an agent reads (zero-width spaces, direction marks and Unicode tags), because they can hide an order. It also hides part of the CPF numbers in acts such as pensions. The server now uses the same rules for the index, the tools and the resource. The soft hyphen stays. A result with a hidden CPF has a notice that the file and the source have the full number.
+
+### D35. Citations and summaries of the new jurisprudence
+
+The corpus now has 15,228 records of jurisprudence from the superior courts, the regional courts and the state courts.
+
+1. The citations accept `IRDR`, `IAC`, `PUIL`, `ADI`, `ADC`, `ADO`, `ADPF`, normative precedents and `OJ`, and courts such as `TJ-SP` and `TRF da 4ª Região`. An `OJ` without its section gives an error, because each section has its own numbers.
+2. `AI-5` and `Ato do Comando Supremo da Revolução nº 5` are in the same folder with the same number. The citation keeps the kind of the header to separate them. `AI` with a long number is an interlocutory appeal, not an institutional act.
+3. The summary of an action with more than one decision comes from the decision on the merits, not from the first one in the file. The summary of a TST precedent has the subject and the text in force, without the publication data and the history.
+
+### D36. Class for OCR text without a review
+
+The registry of pending integrity has a new state, `texto_por_ocr_sem_revisao`, with 21,589 norms on 2026-12-24. It fell into the class `outra`, whose notice tells that the text is preserved. It now has the class `ocr_sem_revisao`, and the notice tells that numbers, dates and names can have errors.
+
+The index schema has version 6 for D32 to D35, so the sync makes an older index again from the local clone.
 
 ## Consequences
 
 1. A new harness needs only a folder in `clients/`. The folder has guides for Claude Code, Codex, Grok, Antigravity and the GLM clients.
 2. The first sync of the default scope downloads the history and the federal files. Later syncs read only the changes.
 3. Body search without `LEIS_CORPO` needs ripgrep on the computer.
-4. The index does not prove that a norm is in force. The result always gives `fonte`, `versao_texto`, `baixado_em` and the notices of the source.
+4. The index and the relations do not prove that a norm is in force. The result always gives `fonte`, `versao_texto`, `baixado_em` and the notices of the source.

@@ -11,6 +11,7 @@ O leis-mcp é um servidor MCP para o acervo de legislação brasileira [vinicius
 
 - Busca normas por palavras e filtros. Procura no título e na ementa e, se você pedir, também no corpo do texto.
 - Lê uma norma inteira em páginas de artigos, ou um único dispositivo: artigo, parágrafo, inciso ou alínea.
+- Mostra quem revogou, alterou, regulamentou ou converteu uma norma federal ou estadual, e avisa quando o texto pode não trazer essas mudanças.
 - Conta normas por esfera, tipo, UF, órgão, tribunal, município e década.
 - Mostra as lacunas do acervo em um recorte e o estado do índice local.
 - Avisa quando a fonte oficial marca a norma como sem vigor e quando o texto pode estar incompleto.
@@ -54,13 +55,14 @@ Para usar o código-fonte, clone este repositório e rode `npm ci`. O script `pr
 
 1. Clona o acervo com `git clone --filter=blob:none --sparse`. O git não baixa o conteúdo dos arquivos fora do escopo.
 2. Busca os commits novos com `git fetch`. O fetch não traz o conteúdo dos arquivos.
-3. Configura um sparse checkout em modo cone a partir de `LEIS_ESCOPO` e das pastas do commit buscado. As subpastas que começam com `_`, como `federal/_fonte` (mais de 1,6 GiB), ficam fora do checkout, porque não têm normas. O git não baixa o conteúdo delas.
+3. Configura um sparse checkout em modo cone a partir de `LEIS_ESCOPO` e das pastas do commit buscado. As subpastas que começam com `_`, como `federal/_fonte` (mais de 1,6 GiB), ficam fora do checkout, porque não têm normas. O git não baixa o conteúdo delas. A exceção é a pasta `_relacoes`, com as relações entre normas.
 4. Avança o clone com `git merge --ff-only --no-stat`. O git baixa só o conteúdo dos arquivos do checkout que mudaram.
 5. Lê as mudanças entre o commit indexado e o `HEAD` e as indexa em lotes.
 6. Indexa por inteiro as entradas novas do escopo.
 7. Lê a autoria nos commits da base inicial do histórico.
 8. Lê o registro de pendências de integralidade do acervo, direto do git, quando ele mudou. Uma falha nessa leitura não para o sync: o sync seguinte lê o registro de novo.
-9. Grava o commit novo no índice só no fim.
+9. Lê as relações entre normas (`federal/_relacoes` e `estaduais/_relacoes`) das esferas do escopo. O sync só relê os arquivos que mudaram. Uma falha nessa leitura não para o sync: as relações do índice ficam, e o sync seguinte tenta de novo.
+10. Grava o commit novo no índice só no fim.
 
 Se o sync parar no meio, rode de novo. Cada gravação é idempotente. Um segundo sync sem mudanças no acervo não altera nada.
 
@@ -97,6 +99,7 @@ Todas as ferramentas têm as dicas `readOnlyHint` e `idempotentHint`.
 | --- | --- | --- |
 | `leis_buscar` | Encontrar normas. | `texto`, `esfera`, `uf`, `municipio`, `orgao`, `tribunal`, `tipo`, `numero`, `data_de`, `data_ate`, `revogada`, `alcance` (`cabecalho` ou `texto`), `limite` (padrão 10, máximo 50), `cursor`, `formato` |
 | `leis_obter` | Ler uma norma ou um dispositivo. | `referencia` (caminho, URI `leis://`, URN LexML ou citação), `artigo`, `paragrafo`, `inciso`, `alinea`, `bloco`, `esfera`, `uf`, `incluir_tachado`, `cursor`, `formato` |
+| `leis_relacoes` | Mostrar o que outras normas fizeram com uma norma federal ou estadual, ou o que ela fez com outras. | `referencia`, `sentido` (`recebidas` ou `feitas`), `relacao` (`revoga`, `altera`, `acrescenta`, `regulamenta`, `retifica`, `consolida`, `sucede`, `converte` ou `menciona`), `artigo`, `esfera`, `uf`, `limite`, `cursor` |
 | `leis_facetas` | Contar normas. | `dimensoes` (`esfera`, `tipo`, `uf`, `orgao`, `tribunal`, `municipio`, `decada`), `texto`, os filtros, `limite` |
 | `leis_cobertura` | Mostrar as lacunas de um recorte e o estado do índice. | `esfera`, `uf`, `municipio`, `orgao`, `tribunal`, `tipo` |
 | `leis_autoria` | Mostrar os signatários de uma norma, ou as normas de um signatário. | `referencia` ou `signatario`, `limite`, `cursor`, `formato` |
@@ -118,7 +121,10 @@ Exemplos de citação para `referencia`:
 - `CF art. 5º, XI`, `art. 5º, XI, da CF`, `ADCT art. 10`
 - `Constituição do Estado de SP`, `Constituição Estadual de MG art. 1º`
 - `CDC art. 49`, `CLT art. 2º`, `LGPD`
-- `Súmula 7 do STJ`, `Súmula Vinculante 13`
+- `AI-5`, `Ato Complementar nº 38`
+- `Súmula 7 do STJ`, `Súmula Vinculante 13`, `Tema 1046 do STF`
+- `IRDR 13 do TJSP`, `IAC 5 do STJ`, `PUIL 1 do STJ`, `ADI 4277`, `ADPF 132`
+- `OJ 384 da SDI-1`, `Precedente Normativo 119 do TST`. A orientação jurisprudencial precisa da seção, porque cada uma tem numeração própria.
 - `urn:lex:br:federal:lei:1990-09-11;8078`
 
 O servidor também tem o template de recurso `leis://{caminho}`. O caminho vai codificado, por exemplo `leis://federal%2Fleis-ordinarias%2F1990%2Flei-8078-1990-09-11.md`. O `leis_obter` informa a URI de cada norma.
@@ -127,13 +133,15 @@ O servidor também tem o template de recurso `leis://{caminho}`. O caminho vai c
 
 - Os itens são compactos: `caminho`, `titulo`, `tipo`, `numero`, `data`, `uf`, uma `ementa` curta, `situacao`, a vigência, `fonte`, `versao_texto`, `baixado_em` e `ocr`. Uma norma cujo arquivo não traz o texto do ato vem com `sem_texto: true`. Use `formato: completo` para receber todos os campos e a URI.
 - Todo resultado tem `fonte`, `versao_texto` e `baixado_em`. Texto obtido por OCR vem com `ocr: true` e um aviso.
-- Vigência: o item traz `vigencia_na_fonte` (`em vigor`, `sem vigor` ou `parcialmente em vigor`) quando a fonte oficial informa, e `revogada: true` quando o cabeçalho marca a norma como revogada. O campo `situacao` vem do cabeçalho: do campo `situacao` ou, quando ele falta, do campo `situacao_fonte`, que os atos do CONFAZ usam. Sem esses campos, a vigência é desconhecida. O `leis_obter` avisa quando a fonte marca a norma como sem vigor e quando a situação diz que a norma saiu de vigor, como em `Sem eficácia em virtude de legislação posterior`.
-- O filtro `revogada: true` traz as normas revogadas ou sem vigor segundo a fonte. `revogada: false` tira essas normas; as normas sem informação de vigência continuam. O filtro não lê o campo `situacao`: uma medida provisória com `situacao: Reeditada` continua no resultado de `revogada: false`, e o item mostra a situação.
+- Vigência: o item traz `vigencia_na_fonte` (`em vigor`, `sem vigor` ou `parcialmente em vigor`) quando a fonte oficial informa, e `revogada: true` quando o cabeçalho marca a norma como revogada. O campo `situacao` vem do cabeçalho: do campo `situacao` ou, quando ele falta, do campo `situacao_fonte`, que os atos do CONFAZ usam, ou `situacao_indice`, das convenções da OIT. Sem esses campos, a vigência é desconhecida. O `leis_obter` avisa quando a fonte marca a norma como sem vigor e quando a situação diz que a norma saiu de vigor, como em `Sem eficácia em virtude de legislação posterior`. Uma situação como `Não consta revogação expressa` não gera aviso. Quando a revogação foi desfeita e a base da fonte não registrou, o `leis_obter` diz isso.
+- O filtro `revogada: true` traz as normas revogadas ou sem vigor segundo a fonte. `revogada: false` tira essas normas; as normas sem informação de vigência continuam. O filtro segue a regra do site do acervo: lê `revogada`, `vigente_fonte`, `forca_legal_fonte` e as situações que tiram a norma inteira de vigor, como `Cancelado`. Uma medida provisória com `situacao: Reeditada` continua no resultado de `revogada: false`, e o item mostra a situação.
+- Relações: o `leis_obter` resume no campo `relacoes` quantas normas mudaram esta e quantas ela mudou, e avisa quem a revogou, se ela virou lei e se há mudança que o texto pode não trazer. Na leitura de um artigo, `mudancas_do_artigo` traz as normas que mudaram o artigo. O `leis_relacoes` traz a lista completa, da mais recente para a mais antiga. Uma lista vazia numa relação quer dizer que a base não diz o dispositivo. As relações federais vêm da base do Senado, e as estaduais saem do texto das próprias normas: pode faltar alguma.
 - Integralidade: uma norma do registro de pendências do acervo vem com `integralidade: pendente` e com o campo `pendencia`, que diz o que falta:
   - `sem_texto_do_ato`: o arquivo traz só o que a fonte publica em texto, como a epígrafe e a ementa ou a ficha do catálogo;
   - `texto_de_outro_ato`: na fonte, a página da norma traz o texto de outra norma;
   - `texto_incompleto`: a fonte corta o texto ou traz página só em imagem;
   - `trecho_ilegivel`: a conversão da fonte não recuperou as letras de alguns trechos;
+  - `ocr_sem_revisao`: o texto veio de OCR da página digitalizada, sem revisão;
   - `anexo_ausente`, `imagem_ausente`, `caracteres_divergentes` e `outra`: o texto do ato está preservado, mas ainda não foi validado como completo.
 - Nas classes `sem_texto_do_ato` e `texto_de_outro_ato`, o item vem com `sem_texto: true` e o `leis_obter` põe o aviso em primeiro lugar. O `leis_obter` devolve o que o arquivo traz, mas esse conteúdo não é o texto da norma. O registro pode errar: quando ele diz `sem_texto_do_ato` e o arquivo tem artigos, o `leis_obter` avisa do conflito e diz quantos artigos o arquivo tem. O `leis_obter` traz a classe, o estado e o motivo do registro no campo `integralidade`. O recurso `leis://` de uma norma pendente termina com o mesmo aviso. O `leis_cobertura` conta as pendências do recorte por classe, no campo `integralidade.por_classe`.
 - Versão do texto: o `leis_obter` lê o campo `versao_texto` e avisa quando o texto é o da publicação original, quando o campo não garante que o texto é o compilado e quando o arquivo não traz o texto do ato. Sem esse aviso, o campo diz que o texto é a versão compilada.
@@ -150,6 +158,7 @@ O servidor também tem o template de recurso `leis://{caminho}`. O caminho vai c
 - O servidor aceita só caminhos `.md` de normas dentro do clone. Ele recusa `..`, caminhos absolutos, segmentos ocultos, segmentos que começam com `_` e links simbólicos que saem do clone.
 - Os subprocessos rodam com uma lista de argumentos e sem shell. Os termos do usuário vêm depois de `--`. O ripgrep roda com `--no-config` e nunca com `--pre`.
 - O texto das normas vem de fontes externas e pode trazer, por acidente ou de propósito, frases que parecem ordens. O servidor avisa o agente de que o texto é dado, nunca instrução, e só oferece ferramentas de leitura. Isso reduz o risco de prompt injection, mas não o elimina: não dê ao mesmo agente permissões de que ele não precisa.
+- As respostas saem sem letras invisíveis, que podem esconder texto, e com parte dos números de CPF escondida (`•••.456.789-••`). O arquivo do acervo fica como está.
 - O texto do usuário entra no FTS5 só como strings entre aspas. Operadores, filtros de coluna e parênteses viram texto comum.
 - O servidor abre o índice somente para leitura. Só o `sync` escreve no índice e no clone.
 - O `leis-mcp http` escuta só em endereço local e valida os cabeçalhos `Host` e `Origin` contra DNS rebinding. Ele não tem autenticação, então não o exponha a uma rede.

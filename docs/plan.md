@@ -159,7 +159,7 @@ After the ports in `src/core/portas.ts` are stable, three agents can do WP3, WP4
 | SQLite FTS5 with `remove_diacritics 2` | `src/adaptadores/sqlite/indice.ts` | `test/indice.test.ts` |
 | Separate, incremental and idempotent sync | `src/core/sincronizacao.ts` | `test/sincronizacao.test.ts` |
 | Logs on stderr only | `src/log.ts` | `test/arquitetura.test.ts` |
-| Five tools with the prefix `leis_` and read-only hints | `src/adaptadores/mcp/servidor.ts` | `test/mcp.test.ts` |
+| Six tools with the prefix `leis_` and read-only hints | `src/adaptadores/mcp/servidor.ts` | `test/mcp.test.ts` |
 | Flat schemas | `src/adaptadores/mcp/esquemas.ts` | `test/mcp.test.ts` |
 | Resource template `leis://{caminho}` | `src/adaptadores/mcp/servidor.ts` | `test/mcp.test.ts` |
 | Compact items, `formato`, source fields, OCR mark | `src/core/servico.ts` | `test/servico.test.ts` |

@@ -11,6 +11,7 @@ leis-mcp is an MCP server for the Brazilian legislation corpus [viniciusdsandrad
 
 - It searches norms by words and filters. It searches the title and the summary, and it can also search the body.
 - It reads a full norm in pages of articles, or one provision: article, paragraph, item or letter.
+- It shows which norms revoked, changed, regulated or converted a federal or state norm, and gives a notice when the text can be without these changes.
 - It counts norms by sphere, kind, UF, agency, court, city and decade.
 - It shows the gaps of the corpus for a slice, and the state of the local index.
 - It gives a notice when the official source marks a norm as not in force, and when the text can be incomplete.
@@ -54,13 +55,14 @@ To use the source code, clone this repository and run `npm ci`. The `prepare` sc
 
 1. It clones the corpus with `git clone --filter=blob:none --sparse`. Git does not download file contents outside the scope.
 2. It gets the new commits with `git fetch`. The fetch does not bring file contents.
-3. It sets a cone sparse checkout from `LEIS_ESCOPO` and from the folders of the fetched commit. Subfolders that start with `_`, such as `federal/_fonte` (more than 1.6 GiB), stay out of the checkout, because they have no norms. Git does not download their contents.
+3. It sets a cone sparse checkout from `LEIS_ESCOPO` and from the folders of the fetched commit. Subfolders that start with `_`, such as `federal/_fonte` (more than 1.6 GiB), stay out of the checkout, because they have no norms. Git does not download their contents. The exception is the folder `_relacoes`, with the relations between norms.
 4. It moves the clone forward with `git merge --ff-only --no-stat`. Git downloads only the contents of the checkout files that changed.
 5. It reads the changes from the indexed commit to `HEAD` and indexes them in batches.
 6. It indexes new scope entries in full.
 7. It reads the authorship from the base commits of the history.
 8. It reads the registry of pending integrity of the corpus, directly from git, when the registry changed. A failure in this step does not stop the sync: the next sync reads the registry again.
-9. It writes the new commit to the index only at the end.
+9. It reads the relations between norms (`federal/_relacoes` and `estaduais/_relacoes`) for the spheres of the scope. The sync reads again only the files that changed. A failure in this step does not stop the sync: the relations of the index stay, and the next sync tries again.
+10. It writes the new commit to the index only at the end.
 
 If the sync stops, run it again. Each write is idempotent. A second sync without changes in the corpus changes nothing.
 
@@ -97,6 +99,7 @@ All tools have the hints `readOnlyHint` and `idempotentHint`.
 | --- | --- | --- |
 | `leis_buscar` | Find norms. | `texto`, `esfera`, `uf`, `municipio`, `orgao`, `tribunal`, `tipo`, `numero`, `data_de`, `data_ate`, `revogada`, `alcance` (`cabecalho` or `texto`), `limite` (10, maximum 50), `cursor`, `formato` |
 | `leis_obter` | Read a norm or one provision. | `referencia` (path, `leis://` URI, LexML URN or citation), `artigo`, `paragrafo`, `inciso`, `alinea`, `bloco`, `esfera`, `uf`, `incluir_tachado`, `cursor`, `formato` |
+| `leis_relacoes` | Show what other norms did to a federal or state norm, or what it did to other norms. | `referencia`, `sentido` (`recebidas` or `feitas`), `relacao` (`revoga`, `altera`, `acrescenta`, `regulamenta`, `retifica`, `consolida`, `sucede`, `converte` or `menciona`), `artigo`, `esfera`, `uf`, `limite`, `cursor` |
 | `leis_facetas` | Count norms. | `dimensoes` (`esfera`, `tipo`, `uf`, `orgao`, `tribunal`, `municipio`, `decada`), `texto`, the filters, `limite` |
 | `leis_cobertura` | Show the gaps of a slice and the state of the index. | `esfera`, `uf`, `municipio`, `orgao`, `tribunal`, `tipo` |
 | `leis_autoria` | Show the signatories of a norm, or the norms of a signatory. | `referencia` or `signatario`, `limite`, `cursor`, `formato` |
@@ -118,7 +121,10 @@ Examples of citations for `referencia`:
 - `CF art. 5º, XI`, `art. 5º, XI, da CF`, `ADCT art. 10`
 - `Constituição do Estado de SP`, `Constituição Estadual de MG art. 1º`
 - `CDC art. 49`, `CLT art. 2º`, `LGPD`
-- `Súmula 7 do STJ`, `Súmula Vinculante 13`
+- `AI-5`, `Ato Complementar nº 38`
+- `Súmula 7 do STJ`, `Súmula Vinculante 13`, `Tema 1046 do STF`
+- `IRDR 13 do TJSP`, `IAC 5 do STJ`, `PUIL 1 do STJ`, `ADI 4277`, `ADPF 132`
+- `OJ 384 da SDI-1`, `Precedente Normativo 119 do TST`. An OJ needs its section, because each section has its own numbers.
 - `urn:lex:br:federal:lei:1990-09-11;8078`
 
 The server also has the resource template `leis://{caminho}`. The path is encoded, for example `leis://federal%2Fleis-ordinarias%2F1990%2Flei-8078-1990-09-11.md`. `leis_obter` gives the URI of each norm.
@@ -127,13 +133,15 @@ The server also has the resource template `leis://{caminho}`. The path is encode
 
 - Items are compact: `caminho`, `titulo`, `tipo`, `numero`, `data`, `uf`, a short `ementa`, `situacao`, the legal force, `fonte`, `versao_texto`, `baixado_em` and `ocr`. A norm whose file does not have the text of the act has `sem_texto: true`. Use `formato: completo` to get all fields and the URI.
 - Each result has `fonte`, `versao_texto` and `baixado_em`. OCR text has `ocr: true` and a notice.
-- Legal force: the item has `vigencia_na_fonte` (`em vigor`, `sem vigor` or `parcialmente em vigor`) when the official source gives it, and `revogada: true` when the header marks the norm as revoked. The field `situacao` comes from the header: from the field `situacao` or, when the header does not have it, from the field `situacao_fonte`, which the acts of CONFAZ use. Without these fields, the legal force is unknown. `leis_obter` gives a notice when the source marks the norm as not in force and when the status says that the norm is no longer in force, as in `Sem eficácia em virtude de legislação posterior`.
-- The filter `revogada: true` gives the norms that are revoked or not in force in the source. `revogada: false` removes these norms; the norms without information about legal force stay. The filter does not read the field `situacao`: a provisional measure with `situacao: Reeditada` stays in the result of `revogada: false`, and the item shows the status.
+- Legal force: the item has `vigencia_na_fonte` (`em vigor`, `sem vigor` or `parcialmente em vigor`) when the official source gives it, and `revogada: true` when the header marks the norm as revoked. The field `situacao` comes from the header: from the field `situacao` or, when the header does not have it, from the field `situacao_fonte`, which the acts of CONFAZ use, or `situacao_indice`, which the ILO conventions use. Without these fields, the legal force is unknown. `leis_obter` gives a notice when the source marks the norm as not in force and when the status says that the norm is no longer in force, as in `Sem eficácia em virtude de legislação posterior`. A status such as `Não consta revogação expressa` gives no notice. When a revocation was undone and the base of the source did not record it, `leis_obter` tells this.
+- The filter `revogada: true` gives the norms that are revoked or not in force in the source. `revogada: false` removes these norms; the norms without information about legal force stay. The filter uses the rule of the corpus website: it reads `revogada`, `vigente_fonte`, `forca_legal_fonte` and the statuses that take the full norm out of force, such as `Cancelado`. A provisional measure with `situacao: Reeditada` stays in the result of `revogada: false`, and the item shows the status.
+- Relations: `leis_obter` tells in the field `relacoes` how many norms changed this one and how many it changed. It gives a notice about the norm that revoked it, about its conversion into a law, and about changes that the text can be without. For one article, `mudancas_do_artigo` has the norms that changed the article. `leis_relacoes` gives the full list, from the newest to the oldest. An empty list in a relation means that the base does not tell the provision. The federal relations come from the base of the Senate, and the state relations come from the text of the norms: some can be missing.
 - Integrity: a norm in the registry of pending integrity of the corpus has `integralidade: pendente` and the field `pendencia`, which tells what is missing:
   - `sem_texto_do_ato`: the file has only what the source publishes as text, such as the heading and the summary, or the catalogue card;
   - `texto_de_outro_ato`: in the source, the page of the norm has the text of a different norm;
   - `texto_incompleto`: the source cuts the text or has a page that is only an image;
   - `trecho_ilegivel`: the conversion of the source did not recover the letters of some parts;
+  - `ocr_sem_revisao`: the text comes from OCR of the scanned page, without a review;
   - `anexo_ausente`, `imagem_ausente`, `caracteres_divergentes` and `outra`: the text of the act is preserved, but it is not validated as complete.
 - For the classes `sem_texto_do_ato` and `texto_de_outro_ato`, the item has `sem_texto: true` and `leis_obter` gives the notice first. `leis_obter` returns what the file has, but this content is not the text of the norm. The registry can be wrong: when it says `sem_texto_do_ato` and the file has articles, `leis_obter` gives a notice of the conflict with the number of articles of the file. `leis_obter` gives the class, the state and the reason from the registry in the field `integralidade`. The resource `leis://` of a pending norm ends with the same notice. `leis_cobertura` counts the pending norms of the slice by class, in the field `integralidade.por_classe`.
 - Text version: `leis_obter` reads the field `versao_texto` and gives a notice when the text is the original publication, when the field does not make sure that the text is the compiled version, and when the file does not have the text of the act. Without this notice, the field says that the text is the compiled version.
@@ -150,6 +158,7 @@ The server also has the resource template `leis://{caminho}`. The path is encode
 - The server accepts only `.md` paths of norms in the clone. It refuses `..`, absolute paths, hidden segments, segments that start with `_` and symbolic links that go out of the clone.
 - Subprocesses start with an argument list and without a shell. User terms come after `--`. ripgrep runs with `--no-config` and never with `--pre`.
 - Norm text comes from external sources and may contain, by accident or on purpose, sentences that look like orders. The server tells the agent that this text is data, never instructions, and offers read-only tools. That lowers the risk of prompt injection but does not remove it: do not give the same agent permissions it does not need.
+- The responses have no invisible letters, which can hide text, and they hide part of each CPF number (`•••.456.789-••`). The file of the corpus does not change.
 - User text goes into FTS5 only as quoted strings. Operators, column filters and parentheses become plain text.
 - The server opens the index read-only. Only `sync` writes to the index and the clone.
 - `leis-mcp http` listens only on a local address. It checks the `Host` and `Origin` headers against DNS rebinding. It has no authentication. Do not expose it to a network.
