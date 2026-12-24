@@ -2,14 +2,19 @@ import type {
   Autoria,
   Contagem,
   ContagemDePendencias,
+  ContagemDeRelacoes,
   Dimensao,
   EstadoIndice,
   FiltroNormas,
   Norma,
+  NormaRelacionada,
   Pendencia,
   RegistroAutoria,
+  RegistroDeRelacoes,
   RegistroNorma,
   ResumoPendencias,
+  SentidoDeRelacao,
+  TipoDeRelacao,
 } from './tipos.js';
 
 /** Leitura do índice. O servidor só usa esta porta. */
@@ -59,6 +64,22 @@ export interface ConsultaIndice {
   contarPendenciasPorMotivo(filtro: FiltroNormas): ContagemDePendencias[];
   /** Data, critério e total do registro de pendências que o sync gravou. */
   resumoDasPendencias(): ResumoPendencias;
+  /** Normas ligadas a esta num sentido, da mais recente para a mais antiga. Sem tipos, vale qualquer relação. */
+  relacoesDe(parametros: {
+    caminho: string;
+    sentido: SentidoDeRelacao;
+    tipos: readonly TipoDeRelacao[];
+    limite: number;
+    deslocamento: number;
+  }): NormaRelacionada[];
+  /** Quantas normas se ligam a esta num sentido, com algum dos tipos. */
+  contarRelacionadas(parametros: { caminho: string; sentido: SentidoDeRelacao; tipos: readonly TipoDeRelacao[] }): number;
+  /** Quantas normas se ligam a esta, por sentido e tipo. */
+  contarRelacoes(caminho: string): ContagemDeRelacoes;
+  /** Assuntos que o acervo dá à norma. */
+  assuntosDe(caminho: string): string[];
+  /** Normas que agem sobre outras no índice. Zero quer dizer que o índice não tem relações. */
+  contarNormasComRelacoes(): number;
 }
 
 /** Escrita do índice. Só o comando sync usa esta porta. */
@@ -87,6 +108,15 @@ export interface GravadorIndice {
   falhasSob(pathspec: string): string[];
   /** Troca todas as pendências de integralidade pelas do registro lido. */
   substituirPendencias(pendentes: readonly Pendencia[]): void;
+  /** Arquivos de relações gravados, cada um com o identificador do conteúdo. */
+  arquivosDeRelacoes(): Map<string, string>;
+  /** Troca as relações de um arquivo do acervo pelas dadas, e guarda o identificador do conteúdo dele. */
+  gravarRelacoes(arquivo: string, objeto: string, registros: readonly RegistroDeRelacoes[]): void;
+  /** Tira do índice as relações de um arquivo. */
+  removerRelacoes(arquivo: string): void;
+  /** Apaga das relações as normas que nenhum arquivo cita mais. */
+  podarRelacoes(): void;
+  contarNormasComRelacoes(): number;
   contarNormas(): number;
   otimizar(): void;
 }

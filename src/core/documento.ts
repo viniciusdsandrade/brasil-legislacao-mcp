@@ -9,9 +9,20 @@ export interface AnaliseDocumento {
   ementaDerivada: string | null;
 }
 
-/** Avisos que os conversores do acervo põem logo depois do título. */
-export const AVISO_OCR = /^>\s*Texto obtido por OCR\b/;
-export const AVISO_SEM_TEXTO = /^>\s*A fonte oficial não disponibiliza o texto/;
+/**
+ * Avisos que os conversores do acervo põem logo depois do título. A "transcrição da camada
+ * textual do PDF oficial" não é OCR: só conta a que diz que pode ter erros de reconhecimento.
+ */
+export const AVISO_OCR = /^>\s*Texto (?:obtido por OCR\b|extraído da camada textual do PDF oficial\b.*\berros de reconhecimento\b)/;
+export const AVISO_SEM_TEXTO =
+  /^>\s*(?:A fonte oficial não disponibiliza o texto|O e-Legis não traz o texto desta norma|O arquivo servido pela fonte oficial não pôde ser reconhecido)/;
+/**
+ * Avisos sobre o arquivo que valem para qualquer trecho dele, também quando a resposta traz um
+ * artigo só. A lista é fechada, porque o OCR também produz linhas que começam com ">".
+ */
+const AVISO_DO_ARQUIVO =
+  /^>\s*((?:O arquivo da fonte junta palavras|O PDF da fonte é a página inteira|O texto termina aqui na fonte|Edição histórica do SINJ|Nota editorial|Data incerta:|A fonte oficial apresenta|A cópia da nota diplomática).*)$/;
+const MAX_AVISO_DO_ARQUIVO = 400;
 const TACHADO = /~~|<(?:del|s|strike)\b/i;
 export const ROTULO_ARTIGO_SIMPLES = /^(?:Art(?:igo)?\s*\.?\s*(?:l(?=\d))?\d|Artigo\s+[úÚuU]nico)/;
 const LINHAS_DE_AVISO = 12;
@@ -40,12 +51,24 @@ const PREAMBULO =
   /^(?:(?:o|a|os|as)\s+)?(?:prefeit|president|governador|c[âa]mara|mesa|vice|secret[áa]ri|diretor|procurador|ministr|conselho|assembl)|^fa[çc]o saber|^eu,/i;
 
 /**
- * Situação que a fonte informa: o campo `situacao` ou, quando ele falta, o campo `situacao_fonte`.
- * O CONFAZ só tem o segundo, com a nota que o portal põe no alto do ato: "Sem eficácia em virtude
- * de legislação posterior.", "Revogado a partir de 01.01.16 pelo Conv. ICMS 155/15."
+ * Situação que a fonte informa: o campo `situacao` ou, quando ele falta, `situacao_fonte` ou
+ * `situacao_indice`. O CONFAZ só tem o segundo, com a nota que o portal põe no alto do ato: "Sem
+ * eficácia em virtude de legislação posterior.", "Revogado a partir de 01.01.16 pelo Conv. ICMS
+ * 155/15." As convenções da OIT só têm o terceiro, da lista do tribunal: "Vigente", "Não vigente".
  */
 export function situacaoDoCabecalho(cabecalho: Cabecalho): string | null {
-  return textoOuNulo(cabecalho['situacao']) ?? textoOuNulo(cabecalho['situacao_fonte']);
+  return textoOuNulo(cabecalho['situacao']) ?? textoOuNulo(cabecalho['situacao_fonte']) ?? textoOuNulo(cabecalho['situacao_indice']);
+}
+
+/** Avisos dos conversores que valem para o arquivo inteiro, sem a marca de citação. */
+export function avisosDoArquivo(linhas: readonly string[]): string[] {
+  const avisos = new Set<string>();
+  for (const linha of linhas) {
+    if (!linha.startsWith('>')) continue;
+    const aviso = AVISO_DO_ARQUIVO.exec(linha.trim());
+    if (aviso?.[1] !== undefined) avisos.add(truncar(limparMarkdown(aviso[1]), MAX_AVISO_DO_ARQUIVO));
+  }
+  return [...avisos];
 }
 
 /** Verdadeiro quando o cabeçalho marca o texto como OCR. */
@@ -248,6 +271,63 @@ function ementaDoPrimeiroParagrafo(linhas: readonly string[], situacao: string |
   return fecharParagrafo();
 }
 
+/**
+ * Decisões do registro do CNJ, da que melhor diz de que trata a ação para a que menos diz. É a
+ * ordem do site do acervo: uma ação costuma ter também a ementa de embargos de declaração.
+ */
+const DECISOES = ['MERITO', 'REFERENDO', 'MEDIDA_CAUTELAR', 'QUESTAO_DE_ORDEM', 'AGRAVO_REGIMENTAL', 'EMBARGOS_DE_DECLARACAO', 'OUTROS'];
+
+/** Ementa da decisão principal, quando o registro do CNJ tem mais de um bloco ```json com ementa. */
+function ementaDaDecisaoPrincipal(linhas: readonly string[]): string | null {
+  const ementas: Array<{ ordem: number; texto: string }> = [];
+  let bloco: string[] | null = null;
+  for (const linha of linhas) {
+    if (bloco === null) {
+      if (linha.trimEnd().toLowerCase() === '```json') bloco = [];
+      continue;
+    }
+    if (!linha.startsWith('```')) {
+      bloco.push(linha);
+      continue;
+    }
+    try {
+      const lido: unknown = JSON.parse(bloco.join('\n'));
+      const { textoEmenta, decisao } = (typeof lido === 'object' && lido !== null ? lido : {}) as Record<string, unknown>;
+      const texto = typeof textoEmenta === 'string' ? valorUtil(textoEmenta) : null;
+      const ordem = DECISOES.indexOf(String(decisao));
+      if (texto !== null) ementas.push({ ordem: ordem < 0 ? DECISOES.length : ordem, texto });
+    } catch {
+      // Um bloco que não é JSON válido não tem ementa.
+    }
+    bloco = null;
+  }
+  if (ementas.length < 2) return null;
+  // Na mesma ordem, vale a primeira do arquivo.
+  const principal = ementas.reduce((melhor, outra) => (outra.ordem < melhor.ordem ? outra : melhor));
+  return truncar(principal.texto, MAX_EMENTA);
+}
+
+/** Linha do verbete do TST: "**SUM-331 CONTRATO DE PRESTAÇÃO DE SERVIÇOS. LEGALIDADE (...) - Res. 225/2025**". */
+const VERBETE_TST = /^\*\*(?:SUM|PN|OJ-[A-Z0-9/]+)-\d+ (.+)\*\*$/;
+/** Onde o verbete deixa de dizer o assunto e passa a dizer a publicação. */
+const PUBLICACAO_TST = /\((?=[^()]*[a-zà-ú]|DJ|DEJT)|[-–] (?=Res\.)/;
+/** Fim do enunciado em vigor: o histórico ou a tese que o reafirma. */
+const FIM_DO_VERBETE = /^(?:## |\*\*IRR-)/;
+
+/** Assunto e enunciado em vigor de um verbete do TST, sem a publicação, as redações tachadas e o histórico. */
+function ementaDoVerbeteTst(linhas: readonly string[]): string | null {
+  const inicio = linhas.findIndex((linha) => VERBETE_TST.test(linha.trim()));
+  if (inicio < 0) return null;
+  const assunto = (VERBETE_TST.exec((linhas[inicio] ?? '').trim())?.[1] ?? '').split(PUBLICACAO_TST)[0] ?? '';
+  const enunciado: string[] = [];
+  for (const linha of linhas.slice(inicio + 1)) {
+    if (FIM_DO_VERBETE.test(linha)) break;
+    enunciado.push(linha.replace(/~~.*?~~/g, ''));
+  }
+  const texto = limparMarkdown(`${assunto.replace(/[ .–-]+$/, '')}. ${enunciado.join(' ')}`);
+  return texto.length < MIN_EMENTA ? null : truncar(texto, MAX_EMENTA);
+}
+
 /** Ementa do texto de uma lei antes do primeiro artigo: a frase que começa com verbo de ementa, ou a primeira frase longa. */
 function ementaDoPreambulo(linhas: readonly string[], situacao: string | null): string | null {
   const candidatas: string[] = [];
@@ -286,6 +366,8 @@ function ementaDoPreambulo(linhas: readonly string[], situacao: string | null): 
 
 /**
  * Ementa para normas sem `ementa` no cabeçalho.
+ * - Registro de tribunal: a ementa da decisão principal, quando o registro do CNJ tem mais de
+ *   uma, ou o assunto e o enunciado de um verbete do TST.
  * - Com seções de jurisprudência (Questão, Enunciado, Tese, textoEmenta): o texto da seção.
  *   Num registro de tribunal com as seções vazias, a norma fica sem ementa.
  * - Registro de tribunal sem seções: o primeiro parágrafo de texto.
@@ -295,6 +377,10 @@ function ementaDoPreambulo(linhas: readonly string[], situacao: string | null): 
 export function derivarEmenta(linhas: readonly string[], opcoes: OpcoesDeEmenta = {}): string | null {
   const registro = opcoes.registro === true;
   const situacao = opcoes.situacao == null ? null : normalizarChave(opcoes.situacao);
+  if (registro) {
+    const doJulgado = ementaDaDecisaoPrincipal(linhas) ?? ementaDoVerbeteTst(linhas);
+    if (doJulgado !== null) return doJulgado;
+  }
   const dasSecoes = ementaDasSecoes(linhas, opcoes.numero ?? null, registro);
   if (typeof dasSecoes === 'string') return dasSecoes;
   if (!registro) return ementaDoPreambulo(linhas, situacao);

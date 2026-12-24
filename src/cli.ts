@@ -138,6 +138,7 @@ function mostrarEstado(configuracao: Configuracao): number {
       corpo_configurado: configuracao.corpo,
       estado: indice.estado(),
       pendencias_de_integralidade: indice.resumoDasPendencias(),
+      normas_com_relacoes: indice.contarNormasComRelacoes(),
     });
     return 0;
   } finally {

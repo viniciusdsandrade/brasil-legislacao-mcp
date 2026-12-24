@@ -22,6 +22,7 @@ import {
   type PedidoDispositivo,
   type PosicaoPagina,
 } from './dispositivos.js';
+import { avisosDoArquivo } from './documento.js';
 import { ErroLeis } from './erros.js';
 import {
   avisoDaPendencia,
@@ -31,24 +32,41 @@ import {
   semTextoProprio,
   type ClasseDePendencia,
 } from './integralidade.js';
+import { AVISO_CPF, limparParaSaida } from './limpeza.js';
 import { caracteresDoOrcamento, normalizarOrcamento } from './orcamento.js';
 import type { Acervo, BuscaTextual, ConsultaIndice, OcorrenciaTexto } from './portas.js';
+import {
+  descreverAtos,
+  esferaComRelacoes,
+  lerRelacoesDaNorma,
+  mudancasDoArtigo,
+  NOTA_DAS_RELACOES,
+  relacoesDoArtigo,
+  type LeituraDasRelacoes,
+} from './relacoes.js';
 import { arrumarParaExibir, linhaSoTachada, ocorrenciaSemTachado, removerTachado, semMarcasDeTachado } from './tachado.js';
-import { dataIso, fnv1a, ordinal, slug, truncar } from './texto.js';
+import { dataIso, fnv1a, normalizarChave, ordinal, slug, textoOuNulo, truncar } from './texto.js';
 import {
   DIMENSOES,
   ESFERAS,
   ehEsfera,
+  SENTIDOS_DE_RELACAO,
+  TIPOS_DE_RELACAO,
+  type Cabecalho,
   type Contagem,
   type Dimensao,
   type Esfera,
   type EstadoIndice,
   type FiltroNormas,
   type Norma,
+  type NormaRelacionada,
+  type SentidoDeRelacao,
+  type TipoDeRelacao,
   type VigenciaNaFonte,
 } from './tipos.js';
 import { avisoDaVersaoDoTexto } from './versao-texto.js';
-import { chaveDeTipo, ehPastaCanonica, rotuloDeChave } from './vocabulario.js';
+import { situacaoPedeAviso } from './vigencia.js';
+import { chaveDeTipo, chaveDeTribunal, ehPastaCanonica, rotuloDeChave } from './vocabulario.js';
 
 export const AVISO_LEGAL =
   'Texto informativo, convertido de fontes oficiais. Não substitui a publicação no Diário Oficial. Cite a fonte.';
@@ -67,6 +85,15 @@ const LEITURAS_SIMULTANEAS = 16;
 const EXEMPLOS_SO_NO_TACHADO = 3;
 const MAX_TRECHO = 300;
 const RESERVA_METADADOS = 2_000;
+/** Espaço dos campos que leis_obter só conhece depois de paginar: a página, o cursor e o aviso legal. */
+const RESERVA_DA_PAGINA = 600;
+/** Mudanças do artigo pedido que leis_obter lista. As outras saem em leis_relacoes. */
+const MAX_MUDANCAS_DO_ARTIGO = 5;
+/** Dispositivos citados por relação. */
+const MAX_DISPOSITIVOS = 12;
+const MAX_NOTA_DO_CABECALHO = 400;
+/** Teto de normas ligadas a uma só: a mais citada do acervo tem 1.154 recebidas e a que mais age, 49 mil feitas. */
+const TODAS_AS_RELACOES = 100_000;
 
 export type Formato = 'resumido' | 'completo';
 type Item = Record<string, unknown>;
@@ -104,6 +131,17 @@ export interface EntradaObter {
   uf?: string | undefined;
   incluir_tachado?: boolean | undefined;
   formato?: string | undefined;
+  cursor?: string | undefined;
+}
+
+export interface EntradaRelacoes {
+  referencia?: string | undefined;
+  sentido?: string | undefined;
+  relacao?: string | undefined;
+  artigo?: string | undefined;
+  esfera?: string | undefined;
+  uf?: string | undefined;
+  limite?: number | undefined;
   cursor?: string | undefined;
 }
 
@@ -248,7 +286,7 @@ function lerFiltro(entrada: EntradaFiltros): FiltroLido {
     uf,
     municipio: municipio === undefined ? undefined : slug(municipio),
     orgao: orgao === undefined ? undefined : slug(orgao),
-    tribunal: tribunal === undefined ? undefined : slug(tribunal),
+    tribunal: tribunal === undefined ? undefined : chaveDeTribunal(tribunal),
     tipoChave: chaveDeTipo(tipo) ?? undefined,
     numeroNormalizado: normalizarNumero(numero) ?? undefined,
     dataDe: lerData(entrada.data_de, 'data_de', false),
@@ -311,8 +349,17 @@ const ROTULO_DA_VIGENCIA: Readonly<Record<VigenciaNaFonte, string>> = {
   parcial: 'parcialmente em vigor',
 };
 
+/**
+ * A base do Senado diz NotInForce, e o cabeçalho diz `revogada: false`: é a exceção conferida à
+ * mão no acervo. A revogação foi desfeita, e a base não registrou.
+ */
+function revogacaoDesfeita(norma: Norma): boolean {
+  return norma.vigenciaNaFonte === 'sem_vigor' && !norma.semVigor;
+}
+
 /** Vigência segundo a fonte oficial, em palavras, ou null quando a fonte não informa. */
 function vigenciaEmPalavras(norma: Norma): string | null {
+  if (revogacaoDesfeita(norma)) return 'sem vigor na base da fonte, mas a revogação foi desfeita';
   return norma.vigenciaNaFonte === null ? null : ROTULO_DA_VIGENCIA[norma.vigenciaNaFonte];
 }
 
@@ -386,26 +433,40 @@ function marcarPendencia(saida: Item, classe: ClasseDePendencia): void {
   if (semTextoProprio(classe)) saida['sem_texto'] = true;
 }
 
-/** Situações do cabeçalho que tiram a norma de vigor, no todo ou em parte. O campo é texto livre. */
-const SITUACAO_SEM_VIGOR = /revog|sem efic|cancelad|inconstitucional|n[ãa]o vigente|caduc|rejeitad|sem efeito|suspens/i;
-
 /** Avisos que valem para a norma inteira. */
 export function avisosDaNorma(norma: Norma): string[] {
   const avisos: string[] = [];
   if (norma.semTexto) avisos.push('A fonte oficial não disponibiliza o texto desta norma; o acervo guarda só os metadados.');
   if (norma.ocr) avisos.push('Texto obtido por OCR; pode ter erros de reconhecimento. Confira na fonte antes de citar.');
   if (norma.revogada === true) avisos.push('O cabeçalho marca a norma como revogada (revogada: true).');
-  if (norma.vigenciaNaFonte === 'sem_vigor') {
-    avisos.push('A fonte oficial marca esta norma como sem vigor (NotInForce). O acervo não informa o motivo nem o ato que tirou a vigência.');
+  if (revogacaoDesfeita(norma)) {
+    avisos.push('A base da fonte ainda marca esta norma como sem vigor, mas a revogação foi desfeita, segundo conferência feita no acervo.');
+  } else if (norma.vigenciaNaFonte === 'sem_vigor' && norma.revogada !== true) {
+    avisos.push('A fonte oficial marca esta norma como sem vigor. Confira a vigência na fonte antes de usar.');
   }
   if (norma.vigenciaNaFonte === 'parcial') avisos.push('A fonte oficial marca esta norma como parcialmente em vigor (PartiallyInForce).');
-  if (norma.situacao !== null && SITUACAO_SEM_VIGOR.test(norma.situacao)) {
+  if (norma.situacao !== null && ((norma.vigenciaNaFonte === 'sem_vigor' && norma.semVigor) || situacaoPedeAviso(norma.situacao))) {
     // A situação do CONFAZ é uma frase e já termina em ponto.
     avisos.push(`Situação informada na fonte: ${norma.situacao.replace(/[.\s]+$/, '')}.`);
   }
   const versao = avisoDaVersaoDoTexto(norma.versaoTexto);
   if (versao !== null) avisos.push(versao);
   if (norma.ementaDerivada) avisos.push('A ementa veio do próprio texto, porque o cabeçalho não tem ementa.');
+  return avisos;
+}
+
+/** Notas do cabeçalho que mudam a leitura da norma. Elas ficam no arquivo, e não no índice. */
+export function avisosDoCabecalho(cabecalho: Cabecalho): string[] {
+  const avisos: string[] = [];
+  const nota = (campo: string, rotulo: string): void => {
+    const valor = textoOuNulo(cabecalho[campo]);
+    if (valor !== null) avisos.push(`${rotulo}: ${truncar(valor, MAX_NOTA_DO_CABECALHO).replace(/[.\s]+$/, '')}.`);
+  };
+  nota('observacao_fonte', 'Observação do acervo sobre a fonte');
+  // Nas normas em vigor, a Receita Federal só repete a marca "vigente:true".
+  if (cabecalho['revogada'] === true) nota('evidencia_revogacao', 'Revogação anotada na fonte');
+  nota('publicacoes_posteriores', 'A norma foi publicada de novo depois');
+  nota('anexos_nao_transcritos', 'Anexo que não está neste texto');
   return avisos;
 }
 
@@ -544,7 +605,7 @@ export class ServicoLeis {
       const trecho = trechos.get(String(saida['caminho']));
       if (trecho !== undefined) {
         saida['linha'] = trecho.linha;
-        saida['trecho'] = truncar(trecho.trecho.trim(), MAX_TRECHO);
+        saida['trecho'] = truncar(limparParaSaida(trecho.trecho).texto.trim(), MAX_TRECHO);
       }
     }
     const resposta: Resposta = {
@@ -614,7 +675,7 @@ export class ServicoLeis {
           conferencia.trechos.set(norma.caminho, {
             caminho: norma.caminho,
             linha: ocorrencia.linha,
-            trecho: truncar(ocorrencia.trecho.trim(), MAX_TRECHO),
+            trecho: ocorrencia.trecho,
           });
         }
       }
@@ -641,7 +702,20 @@ export class ServicoLeis {
     const resolucao = this.resolver(indice, estado, referencia, { esfera: lerEsfera(entrada.esfera), uf: lerUf(entrada.uf) });
     if ('candidatos' in resolucao) return this.respostaCandidatos(indice, resolucao, formato);
     const { norma } = resolucao;
-    const avisos = [...resolucao.avisos, ...avisosDaNorma(norma)];
+    // Uma norma sem texto ainda pode ter notas no cabeçalho; sem o arquivo, ela sai como antes.
+    const lido = await this.lerNorma(norma.caminho).catch((erro: unknown) => {
+      if (norma.semTexto) return null;
+      throw erro;
+    });
+    const recebidas = this.relacoesRecebidas(indice, norma);
+    const leitura = lerRelacoesDaNorma(norma, recebidas, dataIso(lido?.cabecalho['texto_conferido_em']));
+    const avisos = [
+      ...resolucao.avisos,
+      ...avisosDaNorma(norma),
+      ...leitura.vigencia,
+      ...(lido === null ? [] : avisosDoCabecalho(lido.cabecalho)),
+    ];
+    if (lido !== null && lido.cpfsOcultos > 0) avisos.push(AVISO_CPF);
     const pendencia = indice.pendenciaDe(norma.caminho);
     const registroDePendencias = pendencia === null ? null : indice.resumoDasPendencias();
     const classe = pendencia === null ? null : classeDaPendencia(pendencia);
@@ -674,12 +748,16 @@ export class ServicoLeis {
     }
     // Só o arquivo sem nada no corpo sai sem texto. Uma pendência de norma sem o texto do ato
     // deixa o arquivo sair como está, com o aviso: o registro pode estar errado ou atrasado.
-    if (norma.semTexto) {
+    const cursor = textoOpcional(entrada.cursor, 'cursor', 2048);
+    if (cursor === undefined) {
+      const resumo = this.resumoDasRelacoes(indice, norma);
+      if (resumo !== null) base['relacoes'] = resumo;
+    }
+    if (norma.semTexto || lido === null) {
       return { ...base, texto: '', avisos, aviso_legal: AVISO_LEGAL };
     }
 
-    const conteudo = await this.deps.acervo.ler(norma.caminho);
-    const { corpo } = separarCabecalho(conteudo);
+    const { corpo } = lido;
     const limpo = removerTachado(corpo);
     const originais = corpo.split('\n');
     const limpas = limpo.texto.split('\n');
@@ -692,8 +770,12 @@ export class ServicoLeis {
     if (!incluirTachado && limpo.removidos > 0) {
       avisos.push(`${limpo.removidos} trecho(s) tachado(s) omitido(s): redações antigas ou revogadas. Use incluir_tachado=true para vê-los.`);
     }
+    if (leitura.mudancas !== null) avisos.push(leitura.mudancas);
+    // Na primeira página da norma inteira, o texto já mostra estes avisos.
+    if (pedido.artigo !== undefined || cursor !== undefined) {
+      avisos.push(...avisosDoArquivo(originais).map((aviso) => `Aviso do acervo sobre este arquivo: ${aviso}`));
+    }
     const impressao = fnv1a(JSON.stringify({ c: norma.caminho, p: pedido, t: incluirTachado }));
-    const cursor = textoOpcional(entrada.cursor, 'cursor', 2048);
     const posicao: PosicaoPagina =
       cursor === undefined
         ? { unidade: 0, deslocamento: 0 }
@@ -701,7 +783,12 @@ export class ServicoLeis {
             const dados = decodificarCursor(cursor, 'o', impressao);
             return { unidade: numeroDoCursor(dados, 'u'), deslocamento: numeroDoCursor(dados, 'd') };
           })();
-    const espaco = Math.max(1_000, this.maximoCaracteres - RESERVA_METADADOS);
+    // Os avisos e as relações de uma norma muito alterada passam da reserva comum.
+    const espacoCom = (extra: Item): number =>
+      Math.max(
+        1_000,
+        this.maximoCaracteres - Math.max(RESERVA_METADADOS, JSON.stringify({ ...base, avisos, ...extra }).length + RESERVA_DA_PAGINA),
+      );
 
     if (pedido.artigo !== undefined) {
       const pedidoDispositivo: PedidoDispositivo = { ...pedido, artigo: pedido.artigo };
@@ -745,12 +832,24 @@ export class ServicoLeis {
         );
       }
       const primeiraPagina = posicao.unidade === 0 && posicao.deslocamento === 0;
+      const extras: Item = {};
+      if (primeiraPagina) {
+        const aviso = avisoDoArtigo(norma, leitura, localizacao.artigo.chave);
+        if (aviso !== null) avisos.push(aviso);
+        const mudancas = mudancasDoArtigo(norma, recebidas, localizacao.artigo.chave);
+        if (mudancas.length > 0) {
+          extras['mudancas_do_artigo'] = mudancas.slice(0, MAX_MUDANCAS_DO_ARTIGO).map((mudanca) => itemDaRelacao(mudanca, 'recebidas', norma));
+          if (mudancas.length > MAX_MUDANCAS_DO_ARTIGO) extras['mudancas_total'] = mudancas.length;
+        }
+      }
+      const espaco = espacoCom(extras);
       // O caput só vai na primeira página e ocupa no máximo metade dela.
       const caputExibido = caput !== null && caput !== textoDispositivo && primeiraPagina ? truncar(caput, Math.floor(espaco / 2)) : null;
       const pagina = paginar([textoDispositivo], posicao, espaco - (caputExibido?.length ?? 0));
       const dispositivo: Item = { citacao: localizacao.citacao, texto: pagina.texto };
       if (caputExibido !== null) dispositivo['caput'] = caputExibido;
       if (estrutura.blocos.length > 1) dispositivo['bloco'] = localizacao.bloco.titulo;
+      Object.assign(dispositivo, extras);
       return {
         ...base,
         dispositivo,
@@ -765,7 +864,7 @@ export class ServicoLeis {
 
     const unidades = unidadesDePaginacao(estrutura);
     const textos = unidades.map((unidade) => arrumarParaExibir(saida.slice(unidade.inicio, unidade.fim).join('\n')));
-    const pagina = paginar(textos, posicao, espaco);
+    const pagina = paginar(textos, posicao, espacoCom({}));
     const rotulo = (indiceUnidade: number): string | null => unidades[indiceUnidade]?.rotulo ?? null;
     return {
       ...base,
@@ -781,6 +880,106 @@ export class ServicoLeis {
       avisos,
       aviso_legal: AVISO_LEGAL,
     };
+  }
+
+  /** Lê uma norma do clone, sem letras invisíveis e com parte dos números de CPF escondida. */
+  private async lerNorma(caminho: string): Promise<{ cabecalho: Cabecalho; corpo: string; cpfsOcultos: number }> {
+    const { cabecalho, corpo } = separarCabecalho(await this.deps.acervo.ler(caminho));
+    const limpo = limparParaSaida(corpo);
+    return { cabecalho, corpo: limpo.texto, cpfsOcultos: limpo.cpfsOcultos };
+  }
+
+  /** O que outras normas fizeram com esta e muda a leitura dela, da mais recente para a mais antiga. */
+  private relacoesRecebidas(indice: ConsultaIndice, norma: Norma): NormaRelacionada[] {
+    if (esferaComRelacoes(norma.esfera) === null) return [];
+    return indice.relacoesDe({
+      caminho: norma.caminho,
+      sentido: 'recebidas',
+      tipos: ['revoga', 'altera', 'acrescenta', 'converte'],
+      limite: TODAS_AS_RELACOES,
+      deslocamento: 0,
+    });
+  }
+
+  /** Quantas normas se ligam a esta, por relação, e os assuntos dela. Null quando o acervo não registra nada. */
+  private resumoDasRelacoes(indice: ConsultaIndice, norma: Norma): Item | null {
+    if (esferaComRelacoes(norma.esfera) === null) return null;
+    const contagem = indice.contarRelacoes(norma.caminho);
+    const assuntos = indice.assuntosDe(norma.caminho);
+    const resumo: Item = {};
+    for (const sentido of SENTIDOS_DE_RELACAO) if (Object.keys(contagem[sentido]).length > 0) resumo[sentido] = contagem[sentido];
+    if (assuntos.length > 0) resumo['assuntos'] = assuntos;
+    return Object.keys(resumo).length === 0 ? null : resumo;
+  }
+
+  // -------------------------------------------------------------------------
+  // leis_relacoes
+
+  async relacoes(entrada: EntradaRelacoes): Promise<Resposta> {
+    const indice = this.deps.indice();
+    const estado = this.estado(indice);
+    const textoReferencia = textoOpcional(entrada.referencia, 'referencia', 400);
+    if (textoReferencia === undefined) {
+      throw entradaInvalida('Informe a referencia da norma.', 'Use um caminho do acervo, uma URN ou uma citação como "Lei 8.078/1990".');
+    }
+    const referencia = this.lerReferencia(textoReferencia);
+    const sentido = opcao(entrada.sentido, 'sentido', SENTIDOS_DE_RELACAO, 'recebidas');
+    const relacao = textoOpcional(entrada.relacao, 'relacao', 40);
+    const tipos: TipoDeRelacao[] = relacao === undefined ? [] : [opcao(relacao, 'relacao', TIPOS_DE_RELACAO, 'altera')];
+    const limite = inteiro(entrada.limite, 'limite', 1, LIMITE_MAXIMO, LIMITE_PADRAO);
+    const resolucao = this.resolver(indice, estado, referencia, { esfera: lerEsfera(entrada.esfera), uf: lerUf(entrada.uf) });
+    if ('candidatos' in resolucao) return this.respostaCandidatos(indice, resolucao, 'resumido');
+    const { norma } = resolucao;
+    const esfera = esferaComRelacoes(norma.esfera);
+    if (esfera === null) {
+      throw entradaInvalida(
+        `O acervo só registra relações de normas federais e estaduais, e a esfera desta é ${norma.esfera}.`,
+        'Use leis_obter: o texto da norma pode citar as que a mudaram.',
+      );
+    }
+    // O artigo pode vir da citação ("CLT art. 477") ou do parâmetro.
+    const artigoPedido = textoOpcional(entrada.artigo, 'artigo', 40) ?? (referencia.forma === 'citacao' ? referencia.dispositivo?.artigo : undefined);
+    const artigo = artigoPedido === undefined ? null : chaveDeArtigo(artigoPedido);
+    const impressao = fnv1a(JSON.stringify({ c: norma.caminho, s: sentido, r: tipos, a: artigo }));
+    const cursor = textoOpcional(entrada.cursor, 'cursor', 2048);
+    const deslocamento = cursor === undefined ? 0 : numeroDoCursor(decodificarCursor(cursor, 'r', impressao), 'o');
+
+    const consulta = { caminho: norma.caminho, sentido, tipos };
+    let total: number;
+    let pagina: NormaRelacionada[];
+    if (artigo === null) {
+      total = indice.contarRelacionadas(consulta);
+      pagina = indice.relacoesDe({ ...consulta, limite, deslocamento });
+    } else {
+      const doArtigo = relacoesDoArtigo(indice.relacoesDe({ ...consulta, limite: TODAS_AS_RELACOES, deslocamento: 0 }), artigo);
+      total = doArtigo.length;
+      pagina = doArtigo.slice(deslocamento, deslocamento + limite);
+    }
+    const itens = pagina.map((relacionada) => itemDaRelacao(relacionada, sentido, norma, tipos));
+    const leitura = lerRelacoesDaNorma(norma, this.relacoesRecebidas(indice, norma), null);
+    const resposta: Resposta = {
+      norma: itemResumido(norma),
+      sentido,
+      total,
+      itens,
+      cursor: null,
+      contagem: indice.contarRelacoes(norma.caminho),
+      avisos: [...resolucao.avisos, ...leitura.vigencia, NOTA_DAS_RELACOES[esfera]],
+    };
+    const assuntos = indice.assuntosDe(norma.caminho);
+    if (assuntos.length > 0) resposta['assuntos'] = assuntos;
+    if (artigo !== null) resposta['artigo'] = `art. ${ordinal(artigo)}`;
+    if (total === 0) {
+      resposta['mensagem'] =
+        indice.contarNormasComRelacoes() === 0
+          ? 'O índice local não tem relações entre normas. Rode o comando sync do leis-mcp.'
+          : `O acervo não registra ${artigo === null ? 'esta relação' : 'relação que cite este artigo'}. Isso não prova que ela não existe.`;
+      return resposta;
+    }
+    caberItens(resposta, itens, this.maximoCaracteres);
+    const proximo = deslocamento + itens.length;
+    if (proximo < total) resposta['cursor'] = codificarCursor({ t: 'r', f: impressao, o: proximo });
+    return resposta;
   }
 
   // -------------------------------------------------------------------------
@@ -943,6 +1142,7 @@ export class ServicoLeis {
         por_esfera: estado.porEsfera,
         normas_no_recorte: normasNoRecorte,
         recorte_no_escopo: noEscopo,
+        normas_com_relacoes: indice.contarNormasComRelacoes(),
       },
       progresso: linhas.slice(0, 20).map((linha) => ({
         secao: linha.secao,
@@ -1046,8 +1246,8 @@ export class ServicoLeis {
 
   async lerRecurso(caminho: string): Promise<string> {
     const valido = exigirCaminho(caminho);
-    const texto = await this.deps.acervo.ler(valido);
-    const nota = this.notaDeIntegralidade(valido);
+    const { texto, cpfsOcultos } = limparParaSaida(await this.deps.acervo.ler(valido));
+    const nota = [cpfsOcultos > 0 ? `[${AVISO_CPF}]` : '', this.notaDeIntegralidade(valido)].filter((parte) => parte !== '').join('\n\n');
     const maximo = this.maximoCaracteres;
     if (texto.length <= maximo) return nota === '' ? texto : `${texto.trimEnd()}\n\n${nota}\n`;
     const quebra = texto.lastIndexOf('\n', maximo);
@@ -1147,9 +1347,15 @@ export class ServicoLeis {
       if (referencia.esfera === 'estaduais' && referencia.pastas.includes('constituicao')) {
         return this.resolverConstituicaoEstadual(indice, estado, uf);
       }
+      if (referencia.pastas.includes('orientacao-jurisprudencial')) {
+        throw entradaInvalida(
+          'A citação da orientação jurisprudencial precisa da seção e do número.',
+          'Cada seção do TST tem numeração própria. Informe, por exemplo, "OJ 384 da SDI-1", "OJ 5 da SDC" ou "OJ transitória 37 da SDI-1".',
+        );
+      }
       throw entradaInvalida('A citação não tem o número da norma.', 'Informe o número, por exemplo "Lei 8.078/1990".');
     }
-    const achadas = indice.porReferencia({
+    const todas = indice.porReferencia({
       pastas: referencia.pastas,
       numero: referencia.numero,
       anos: referencia.anos,
@@ -1159,6 +1365,9 @@ export class ServicoLeis {
       tribunal: referencia.tribunal,
       limite: 20,
     });
+    // O AI-5 e o Ato do Comando Supremo da Revolução nº 5 ficam na mesma pasta.
+    const { tipo } = referencia;
+    const achadas = tipo === null ? todas : todas.filter((norma) => norma.tipo !== null && normalizarChave(norma.tipo) === tipo);
     const descricao = [referencia.pastas[0] ?? 'norma', referencia.numero, referencia.anos.join('|')].filter(Boolean).join(' ');
     return this.escolher(achadas, descricao, estado, esfera === null && uf === null, referencia.data);
   }
@@ -1243,6 +1452,31 @@ export class ServicoLeis {
     if (caberItens(resposta, candidatos, this.maximoCaracteres) < resolucao.candidatos.length) resposta['truncado'] = true;
     return resposta;
   }
+}
+
+/** Item de uma norma ligada a outra: { caminho, titulo, data, altera: ["art. 5º"] }. */
+function itemDaRelacao(relacionada: NormaRelacionada, sentido: SentidoDeRelacao, norma: Norma, tipos: readonly TipoDeRelacao[] = []): Item {
+  const atos = tipos.length === 0 ? relacionada.atos : relacionada.atos.filter((ato) => tipos.includes(ato.tipo));
+  const saida: Item = {
+    caminho: relacionada.caminho,
+    titulo: relacionada.titulo,
+    data: relacionada.data,
+    relacoes: descreverAtos({ ...relacionada, atos }, sentido, norma, MAX_DISPOSITIVOS),
+  };
+  if (relacionada.semVigor) saida['sem_vigor'] = true;
+  if (!relacionada.noIndice) saida['fora_do_indice'] = true;
+  return saida;
+}
+
+/** O que as mudanças que o texto pode não trazer dizem sobre o artigo pedido, ou null quando não há mudança. */
+function avisoDoArtigo(norma: Norma, leitura: LeituraDasRelacoes, chave: string): string | null {
+  if (leitura.foraDoTexto.length === 0) return null;
+  const doArtigo = mudancasDoArtigo(norma, leitura.foraDoTexto, chave);
+  const rotulo = chave === 'unico' ? 'artigo único' : `art. ${ordinal(chave)}`;
+  if (doArtigo.length > 0) {
+    return `${doArtigo.length} dessas normas citam o ${rotulo}: a redação acima pode não ser a atual. Veja mudancas_do_artigo e confira na fonte antes de citar.`;
+  }
+  return `Nenhuma dessas mudanças cita o ${rotulo}, mas a base nem sempre diz o dispositivo.`;
 }
 
 /** Aviso da busca no texto sobre as normas que ficaram de fora por só casarem em redação tachada. */

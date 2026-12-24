@@ -1,5 +1,5 @@
 import type { JsonSchemaType } from '@modelcontextprotocol/server';
-import { DIMENSOES, ESFERAS } from '../../core/tipos.js';
+import { DIMENSOES, ESFERAS, SENTIDOS_DE_RELACAO, TIPOS_DE_RELACAO } from '../../core/tipos.js';
 
 /*
  * Esquemas planos para qualquer harness: só type, properties, required, items, enum,
@@ -23,10 +23,10 @@ const FILTROS: Record<string, JsonSchemaType> = {
   uf: { type: 'string', description: 'Sigla da UF, por exemplo SP. Vale para estaduais e municipais.' },
   municipio: { type: 'string', description: 'Município como na pasta do acervo, por exemplo campinas ou rio-de-janeiro.' },
   orgao: { type: 'string', description: 'Órgão regulador como na pasta, por exemplo anvisa, rfb ou contran.' },
-  tribunal: { type: 'string', description: 'Tribunal, por exemplo stf, stj ou tst.' },
+  tribunal: { type: 'string', description: 'Tribunal, por exemplo stf, stj, tst, tjsp, trf4 ou trt2.' },
   tipo: {
     type: 'string',
-    description: 'Tipo de norma: nome, sigla ou pasta. Exemplos: lei, lei complementar, decreto, decreto-lei, mp, sumula, leis-ordinarias.',
+    description: 'Tipo de norma: nome, sigla ou pasta. Exemplos: lei, lei complementar, decreto, decreto-lei, mp, ato institucional, sumula, oj, irdr, adi, leis-ordinarias.',
   },
   numero: { type: 'string', description: 'Número da norma, por exemplo 8.078, 123 ou 2200-2.' },
   data_de: { type: 'string', description: 'Data mínima da norma: AAAA-MM-DD ou só o ano AAAA.' },
@@ -65,7 +65,7 @@ export const ESQUEMA_OBTER: JsonSchemaType = {
     referencia: {
       type: 'string',
       description:
-        'Caminho do acervo (campo caminho de leis_buscar), URI leis://, URN LexML ou citação: "Lei 8.078/1990", "LC 123/2006", "CF art. 5º, XI", "ADCT art. 10", "Constituição do Estado de SP", "CDC art. 49", "Súmula 7 do STJ".',
+        'Caminho do acervo (campo caminho de leis_buscar), URI leis://, URN LexML ou citação: "Lei 8.078/1990", "LC 123/2006", "CF art. 5º, XI", "ADCT art. 10", "Constituição do Estado de SP", "CDC art. 49", "AI-5", "Súmula 7 do STJ", "IRDR 13 do TJSP", "OJ 384 da SDI-1".',
     },
     artigo: {
       type: 'string',
@@ -87,6 +87,32 @@ export const ESQUEMA_OBTER: JsonSchemaType = {
       description: 'true mostra as redações tachadas (antigas ou revogadas). O padrão omite e avisa.',
     },
     formato: FORMATO,
+    cursor: CURSOR,
+  },
+  required: ['referencia'],
+};
+
+export const ESQUEMA_RELACOES: JsonSchemaType = {
+  type: 'object',
+  properties: {
+    referencia: {
+      type: 'string',
+      description: 'Norma federal ou estadual: caminho do acervo, URN ou citação, como "Lei 8.078/1990" ou "CLT art. 477".',
+    },
+    sentido: {
+      type: 'string',
+      enum: [...SENTIDOS_DE_RELACAO],
+      default: 'recebidas',
+      description: 'recebidas: o que outras normas fizeram com esta. feitas: o que esta fez com outras.',
+    },
+    relacao: { type: 'string', enum: [...TIPOS_DE_RELACAO], description: 'Só este tipo de relação. Sem ele, todos.' },
+    artigo: {
+      type: 'string',
+      description: 'Só relações que citam este artigo da norma que sofre a relação, por exemplo 5 ou 4-A. A base nem sempre diz o artigo.',
+    },
+    esfera: { type: 'string', enum: ['federal', 'estaduais'], description: 'Esfera, para desempatar uma citação.' },
+    uf: { type: 'string', description: 'UF, para desempatar uma citação de norma estadual.' },
+    limite: { type: 'integer', minimum: 1, maximum: 50, default: 10, description: 'Itens por página.' },
     cursor: CURSOR,
   },
   required: ['referencia'],

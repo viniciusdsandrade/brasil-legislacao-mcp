@@ -31,8 +31,9 @@ export type ValorCabecalho = string | boolean | null;
 export type Cabecalho = Record<string, ValorCabecalho>;
 
 /**
- * Vigência que a fonte oficial informa, do campo `forca_legal_fonte` do cabeçalho
- * (legislationLegalForce da API do Senado): InForce, NotInForce ou PartiallyInForce.
+ * Vigência que a fonte oficial informa: o campo `vigente_fonte` do cabeçalho (true ou false) ou o
+ * campo `forca_legal_fonte` (legislationLegalForce da API do Senado: InForce, NotInForce ou
+ * PartiallyInForce).
  */
 export const VIGENCIAS_NA_FONTE = ['em_vigor', 'sem_vigor', 'parcial'] as const;
 export type VigenciaNaFonte = (typeof VIGENCIAS_NA_FONTE)[number];
@@ -59,6 +60,8 @@ export interface Norma {
   revogada: boolean | null;
   /** Vigência segundo a fonte oficial. Null quando a fonte não informa. */
   vigenciaNaFonte: VigenciaNaFonte | null;
+  /** O cabeçalho diz que a norma inteira saiu de vigor (semVigorNoCabecalho). O filtro revogada usa este campo. */
+  semVigor: boolean;
   versaoTexto: string | null;
   fonte: string | null;
   baixadoEm: string | null;
@@ -85,8 +88,8 @@ export interface FiltroNormas {
   dataDe?: string | undefined;
   dataAte?: string | undefined;
   /**
-   * true: só as normas revogadas ou sem vigor segundo a fonte. false: tira essas normas;
-   * as normas sem informação de vigência continuam.
+   * true: só as normas que o cabeçalho dá como fora de vigor (campo semVigor da norma). false:
+   * tira essas normas; as normas sem informação de vigência continuam.
    */
   revogada?: boolean | undefined;
   /** Prefixo de caminho (pasta do recorte), sem barra final. */
@@ -143,6 +146,58 @@ export interface ResumoPendencias {
   /** Normas listadas no registro. */
   total: number;
 }
+
+/** O que uma norma faz com outra, com os nomes do acervo. A ordem dá o bit de cada tipo no índice: só acrescente no fim. */
+export const TIPOS_DE_RELACAO = [
+  'revoga',
+  'altera',
+  'acrescenta',
+  'regulamenta',
+  'retifica',
+  'consolida',
+  'sucede',
+  'converte',
+  'menciona',
+] as const;
+export type TipoDeRelacao = (typeof TIPOS_DE_RELACAO)[number];
+
+/** recebidas: o que outras normas fizeram com esta. feitas: o que esta norma fez com outras. */
+export const SENTIDOS_DE_RELACAO = ['recebidas', 'feitas'] as const;
+export type SentidoDeRelacao = (typeof SENTIDOS_DE_RELACAO)[number];
+
+/** Um ato de uma norma sobre outra. */
+export interface AtoDaRelacao {
+  tipo: TipoDeRelacao;
+  /** O acervo cita a norma inteira, ou não diz o dispositivo. */
+  inteira: boolean;
+  /** Dispositivos por extenso, por exemplo "art. 5º, V". */
+  dispositivos: string[];
+}
+
+/** O que uma norma faz com as outras, de uma linha dos arquivos _relacoes do acervo. */
+export interface RegistroDeRelacoes {
+  caminho: string;
+  assuntos: string[];
+  /** O acervo dá a norma como fora de vigor. */
+  semVigor: boolean;
+  alvos: Array<{ caminho: string; atos: AtoDaRelacao[] }>;
+}
+
+/** A outra norma de uma relação, com o que ela fez (recebidas) ou sofreu (feitas). */
+export interface NormaRelacionada {
+  caminho: string;
+  /** Null quando a norma está fora do índice local. */
+  titulo: string | null;
+  /** Data do cabeçalho ou, fora do índice, a que o caminho traz: AAAA-MM-DD ou só o ano. */
+  data: string | null;
+  /** A outra norma está fora de vigor, segundo o índice ou o arquivo de relações. */
+  semVigor: boolean;
+  noIndice: boolean;
+  atos: AtoDaRelacao[];
+}
+
+/** Quantas normas em cada sentido, por tipo de relação. */
+export type ContagemDeRelacoes = Record<SentidoDeRelacao, Partial<Record<TipoDeRelacao, number>>>;
 
 /** Autoria de uma norma, lida dos commits da base inicial. */
 export interface Autoria {
