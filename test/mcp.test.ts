@@ -12,7 +12,7 @@ import { ServicoLeis } from '../src/core/servico.js';
 import { criarLog } from '../src/log.js';
 import { CAMINHO_CDC, criarIndiceDasFixtures, servicoDasFixtures, type IndiceDeTeste } from './apoio.js';
 
-const FERRAMENTAS = ['leis_autoria', 'leis_buscar', 'leis_cobertura', 'leis_facetas', 'leis_obter'];
+const FERRAMENTAS = ['leis_autoria', 'leis_buscar', 'leis_cobertura', 'leis_facetas', 'leis_obter', 'leis_relacoes'];
 
 describe('adaptador MCP', () => {
   let teste: IndiceDeTeste;
@@ -35,7 +35,7 @@ describe('adaptador MCP', () => {
     teste.fechar();
   });
 
-  it('lista as cinco ferramentas com prefixo, dicas de leitura e esquemas planos', async () => {
+  it('lista as seis ferramentas com prefixo, dicas de leitura e esquemas planos', async () => {
     const { tools } = await cliente.listTools();
     expect(tools.map((ferramenta) => ferramenta.name).sort()).toEqual(FERRAMENTAS);
     for (const ferramenta of tools) {

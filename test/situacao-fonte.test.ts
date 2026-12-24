@@ -324,7 +324,7 @@ describe('situação do CONFAZ nas ferramentas', () => {
     expect(textos(resposta['avisos']).join(' ')).not.toContain('Situação informada na fonte');
   });
 
-  it('o filtro revogada continua a ler só o campo revogada: a situação aparece no item', async () => {
+  it('o filtro revogada não lê o campo situacao_fonte: a situação aparece no item', async () => {
     const revogadas = await servico.buscar({ orgao: 'confaz', revogada: true });
     expect(lista(revogadas['itens']).map((item) => item['caminho'])).toEqual([REVOGADO]);
     const outras = await servico.buscar({ orgao: 'confaz', revogada: false, limite: 20 });

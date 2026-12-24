@@ -46,7 +46,7 @@ describe.skipIf(!existsSync(CLI))('servidor por stdio', () => {
     const cliente = await conectar({ LEIS_INDICE: join(semIndice, 'indice.sqlite'), LEIS_CLONE: PASTA_FIXTURES });
     try {
       const { tools } = await cliente.listTools();
-      expect(tools).toHaveLength(5);
+      expect(tools).toHaveLength(6);
       const resultado = await cliente.callTool({ name: 'leis_buscar', arguments: { texto: 'consumidor' } });
       expect(resultado.isError).toBe(true);
       expect(resultado.structuredContent).toMatchObject({

@@ -7,8 +7,9 @@ import { AcervoLocal } from '../src/adaptadores/acervo-local.js';
 import { RipgrepLocal } from '../src/adaptadores/ripgrep.js';
 import { abrirIndiceEscrita, type IndiceSqlite } from '../src/adaptadores/sqlite/indice.js';
 import { registroDaNorma, vigenciaNaFonte } from '../src/core/indexacao.js';
+import { semVigorNoCabecalho, situacaoPedeAviso, vigenciaDoCabecalho } from '../src/core/vigencia.js';
 import { avisoDaPendencia, juntarRegistrosDePendencias, lerRegistroDePendencias } from '../src/core/integralidade.js';
-import { ServicoLeis } from '../src/core/servico.js';
+import { avisosDoCabecalho, ServicoLeis } from '../src/core/servico.js';
 import { VERSAO_ESQUEMA } from '../src/core/sincronizacao.js';
 import type { Pendencia, RegistroNorma } from '../src/core/tipos.js';
 
@@ -180,9 +181,60 @@ describe('vigência segundo a fonte', () => {
     expect(vigenciaNaFonte(undefined)).toBeNull();
   });
 
+  it('lê a vigência do campo vigente_fonte e, sem ele, da força legal', () => {
+    expect(vigenciaDoCabecalho({ vigente_fonte: false, forca_legal_fonte: '["InForce"]' })).toBe('sem_vigor');
+    expect(vigenciaDoCabecalho({ vigente_fonte: true })).toBe('em_vigor');
+    expect(vigenciaDoCabecalho({ forca_legal_fonte: '["NotInForce"]' })).toBe('sem_vigor');
+    expect(vigenciaDoCabecalho({})).toBeNull();
+  });
+
+  it('decide se a norma saiu de vigor pela regra do site do acervo', () => {
+    expect(semVigorNoCabecalho({ revogada: true })).toBe(true);
+    expect(semVigorNoCabecalho({ revogada: false, vigente_fonte: false })).toBe(true);
+    expect(semVigorNoCabecalho({ revogada: null, forca_legal_fonte: '["NotInForce"]' })).toBe(true);
+    // Exceção conferida à mão no acervo: a revogação foi desfeita.
+    expect(semVigorNoCabecalho({ revogada: false, forca_legal_fonte: '["NotInForce"]' })).toBe(false);
+    for (const situacao of ['Cancelado', 'Revogada', 'Declarada inconstitucional', 'Tornado sem efeito']) {
+      expect(semVigorNoCabecalho({ situacao }), situacao).toBe(true);
+    }
+    for (const situacao of ['Revogada parcialmente', 'Sem revogação expressa', 'Vigente', 'Reeditada']) {
+      expect(semVigorNoCabecalho({ situacao }), situacao).toBe(false);
+    }
+    // A nota do CONFAZ fala muitas vezes de uma cláusula só.
+    expect(semVigorNoCabecalho({ situacao_fonte: 'Revogada a alínea g do item 1.' })).toBe(false);
+    expect(semVigorNoCabecalho({})).toBe(false);
+  });
+
+  it('não avisa a situação que diz que não houve revogação', () => {
+    for (const situacao of ['Sem revogação expressa', 'Não consta revogação expressa', 'Em vigor', 'Transitado em julgado']) {
+      expect(situacaoPedeAviso(situacao), situacao).toBe(false);
+    }
+    for (const situacao of ['Revogada', 'Efeitos cessados', 'Eficácia suspensa', 'Inconstitucional', 'Sem revogação expressa; suspensa por liminar']) {
+      expect(situacaoPedeAviso(situacao), situacao).toBe(true);
+    }
+  });
+
+  it('transforma em avisos as notas do cabeçalho que mudam a leitura', () => {
+    expect(
+      avisosDoCabecalho({
+        revogada: true,
+        observacao_fonte: 'A revogação ficou sem efeito.',
+        evidencia_revogacao: '[Revogado(a) pelo(a) Instrução Normativa nº 1.]',
+        publicacoes_posteriores: 'Retificação (DOU de 02/01/2020)',
+        anexos_nao_transcritos: 'Anexo II',
+      }),
+    ).toEqual([
+      'Observação do acervo sobre a fonte: A revogação ficou sem efeito.',
+      'Revogação anotada na fonte: [Revogado(a) pelo(a) Instrução Normativa nº 1.].',
+      'A norma foi publicada de novo depois: Retificação (DOU de 02/01/2020).',
+      'Anexo que não está neste texto: Anexo II.',
+    ]);
+    expect(avisosDoCabecalho({ revogada: false, evidencia_revogacao: 'vigente:true' })).toEqual([]);
+  });
+
   it('guarda a vigência da fonte sem mudar o campo revogada', () => {
     const [semVigor, revogada, naoRevogada, semInformacao] = registros();
-    expect(semVigor).toMatchObject({ vigenciaNaFonte: 'sem_vigor', revogada: null });
+    expect(semVigor).toMatchObject({ vigenciaNaFonte: 'sem_vigor', revogada: null, semVigor: true });
     expect(revogada).toMatchObject({ vigenciaNaFonte: null, revogada: true });
     expect(naoRevogada).toMatchObject({ vigenciaNaFonte: null, revogada: false });
     expect(semInformacao).toMatchObject({ vigenciaNaFonte: null, revogada: null });
@@ -374,7 +426,7 @@ describe('vigência e integralidade no índice e nas ferramentas', () => {
     const avisos = textos(resposta['avisos']);
     // Com o texto do ato no arquivo, o aviso de integralidade vem depois dos avisos da norma.
     expect(avisos.at(-1)).toBe(avisoDaPendencia({ caminho: SEM_VIGOR, ...PENDENCIA_DO_DECRETO }, '2026-11-01'));
-    expect(avisos).toContainEqual(expect.stringContaining('A fonte oficial marca esta norma como sem vigor (NotInForce)'));
+    expect(avisos).toContainEqual('A fonte oficial marca esta norma como sem vigor. Confira a vigência na fonte antes de usar.');
     expect(avisos).toContainEqual(expect.stringContaining('Integralidade pendente: o registro de pendências do acervo de 2026-11-01 lista esta norma'));
     expect(avisos).toContainEqual(expect.stringContaining('pode não trazer um anexo'));
     // O dispositivo vem com a marcação do arquivo.
