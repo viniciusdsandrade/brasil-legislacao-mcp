@@ -372,7 +372,7 @@ describe('classes das pendências de integralidade', () => {
     expect(classeDaPendencia({ estado, motivo })).toBe(classe);
   });
 
-  it('a tabela tem os 24 estados do registro', () => {
+  it('a tabela tem os 24 estados do registro de 2026-12-03', () => {
     expect(new Set(ESTADOS_DO_REGISTRO.map(([, estado]) => estado)).size).toBe(24);
   });
 
@@ -388,6 +388,20 @@ describe('classes das pendências de integralidade', () => {
         motivo: 'Diferença literal de dupla decodificação demonstrada entre MD publicado e fonte UTF-8; recuperação ainda retida pelos gates individuais. Não afirma ausência normativa.',
       }),
     ).toBe('caracteres_divergentes');
+  });
+
+  it('o texto por OCR sem revisão tem classe própria, com o aviso de que números e datas podem ter erro', () => {
+    const pendencia = {
+      caminho: 'estaduais/GO/decretos-lei/1937/dl-004-1937-id102911.md',
+      estado: 'texto_por_ocr_sem_revisao',
+      motivo: 'O texto do ato veio por OCR do arquivo digitalizado ligado à página da fonte, sem revisão: pode ter erro de reconhecimento, inclusive no número e na data.',
+    };
+    expect(classeDaPendencia(pendencia)).toBe('ocr_sem_revisao');
+    expect(semTextoProprio('ocr_sem_revisao')).toBe(false);
+    const aviso = avisoDaPendencia(pendencia, '2026-12-24');
+    expect(aviso).toContain('O texto do ato veio de reconhecimento de caracteres (OCR) da página digitalizada, sem revisão');
+    expect(aviso).not.toContain('O texto está preservado');
+    expect(descreverClasses([{ classe: 'ocr_sem_revisao', quantidade: 3 }])).toBe('3 com texto de OCR sem revisão');
   });
 
   it('só duas classes são de arquivo sem o texto do próprio ato', () => {

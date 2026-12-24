@@ -103,6 +103,7 @@ export const CLASSES_DE_PENDENCIA = [
   'texto_de_outro_ato',
   'texto_incompleto',
   'trecho_ilegivel',
+  'ocr_sem_revisao',
   'anexo_ausente',
   'imagem_ausente',
   'caracteres_divergentes',
@@ -120,6 +121,7 @@ const TEXTO_DE_OUTRO_ATO = /\btexto de outr[oa] (?:ato|norma)\b/;
 const SO_A_FICHA = /\b(?:somente|so) (?:a )?ficha\b/;
 const PAGINA_EM_IMAGEM = /\bpagina em imagem\b/;
 const TEXTO_CORTADO = /\btexto cortado\b/;
+const OCR_SEM_REVISAO = /\bocr sem revisao\b/;
 const ILEGIVEL = /\bilegive(?:l|is)\b/;
 const CONTEUDO_VISUAL = /\bconteudo visual\b/;
 /**
@@ -146,6 +148,7 @@ export function classeDaPendencia(pendencia: Pick<Pendencia, 'estado' | 'motivo'
   if (PAGINA_EM_IMAGEM.test(estado)) return MOTIVO_SEM_TEXTO.test(motivo) ? 'sem_texto_do_ato' : 'texto_incompleto';
   if (TEXTO_CORTADO.test(estado)) return 'texto_incompleto';
   if (ILEGIVEL.test(estado)) return 'trecho_ilegivel';
+  if (OCR_SEM_REVISAO.test(estado)) return 'ocr_sem_revisao';
   const pista = `${estado} ${motivo}`;
   if (DIFERENCA_DE_CARACTERES.test(pista)) return 'caracteres_divergentes';
   if (CONTEUDO_VISUAL.test(estado)) return 'imagem_ausente';
@@ -168,6 +171,8 @@ const SIGNIFICADO: Readonly<Record<ClasseDePendencia, string>> = {
     'O texto do arquivo é de outro ato: na fonte, a página desta norma traz o texto de outra. Não cite esse texto como o desta norma.',
   texto_incompleto: 'Falta parte do texto do ato: a fonte corta o texto ou traz página só em imagem, sem transcrição.',
   trecho_ilegivel: 'O texto tem trechos ilegíveis: a conversão da fonte não recuperou as letras desses trechos.',
+  ocr_sem_revisao:
+    'O texto do ato veio de reconhecimento de caracteres (OCR) da página digitalizada, sem revisão: pode ter erros, inclusive em números, datas e nomes.',
   anexo_ausente: `${PRESERVADO} O texto pode não trazer um anexo, um suplemento ou outro objeto a que a norma remete.`,
   imagem_ausente: `${PRESERVADO} O texto não traz uma imagem que a fonte tem no corpo do ato, como tabela, figura, mapa ou quadro.`,
   caracteres_divergentes: `${PRESERVADO} O texto pode ter caracteres diferentes dos da fonte.`,
@@ -203,6 +208,7 @@ const ROTULO: Readonly<Record<ClasseDePendencia, string>> = {
   texto_de_outro_ato: 'com o texto de outro ato no lugar do próprio',
   texto_incompleto: 'com parte do texto faltando',
   trecho_ilegivel: 'com trechos ilegíveis',
+  ocr_sem_revisao: 'com texto de OCR sem revisão',
   anexo_ausente: 'com anexo, suplemento ou outro objeto que pode faltar',
   imagem_ausente: 'com imagem do corpo do ato sem transcrição',
   caracteres_divergentes: 'com caracteres que podem diferir dos da fonte',
