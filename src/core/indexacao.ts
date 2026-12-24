@@ -1,11 +1,15 @@
 import { separarCabecalho } from './cabecalho.js';
 import { analisarCaminho, CAMINHO_CONSTITUICAO } from './caminho.js';
 import { normalizarNumero } from './citacao.js';
-import { analisarDocumento } from './documento.js';
+import { analisarDocumento, situacaoDoCabecalho } from './documento.js';
+import { limparParaSaida } from './limpeza.js';
 import { removerTachado } from './tachado.js';
 import { dataIso, limparMarkdown, slug, textoOuNulo } from './texto.js';
-import type { RegistroNorma, VigenciaNaFonte } from './tipos.js';
+import type { RegistroNorma } from './tipos.js';
+import { semVigorNoCabecalho, vigenciaDoCabecalho } from './vigencia.js';
 import { chaveDeTipoDaNorma } from './vocabulario.js';
+
+export { vigenciaNaFonte } from './vigencia.js';
 
 /** Limite do corpo guardado no índice FTS5 por norma. */
 export const MAX_CORPO_INDEXADO = 2_000_000;
@@ -24,37 +28,8 @@ export function corpoParaIndice(corpo: string): string {
   return texto.length > MAX_CORPO_INDEXADO ? texto.slice(0, MAX_CORPO_INDEXADO) : texto;
 }
 
-/** Valores do legislationLegalForce da fonte, sem maiúsculas nem separadores. */
-const FORCA_LEGAL: Readonly<Record<string, VigenciaNaFonte>> = {
-  inforce: 'em_vigor',
-  notinforce: 'sem_vigor',
-  partiallyinforce: 'parcial',
-};
-
-/**
- * Lê o campo `forca_legal_fonte` do cabeçalho: uma lista JSON com o legislationLegalForce da
- * fonte oficial, por exemplo ["NotInForce"]. Uma lista vazia quer dizer que a fonte não
- * informa. Valores diferentes na mesma lista viram "parcial".
- */
-export function vigenciaNaFonte(valor: unknown): VigenciaNaFonte | null {
-  const texto = textoOuNulo(valor);
-  if (texto === null) return null;
-  let lido: unknown;
-  try {
-    lido = JSON.parse(texto);
-  } catch {
-    lido = texto;
-  }
-  const lidas = new Set<VigenciaNaFonte>();
-  for (const item of Array.isArray(lido) ? (lido as unknown[]) : [lido]) {
-    if (typeof item !== 'string') continue;
-    const vigencia = FORCA_LEGAL[item.replace(/[^A-Za-z]/g, '').toLowerCase()];
-    if (vigencia !== undefined) lidas.add(vigencia);
-  }
-  const [unica] = [...lidas];
-  if (unica === undefined) return null;
-  return lidas.size === 1 ? unica : 'parcial';
-}
+/** Código que a base do Senado dá às normas sem número: "Decreto de 02/10/1998 ( seq-sf: 1 )". */
+const CODIGO_DO_SENADO = /\s*\( seq-sf: \d+ \)$/;
 
 function anoInteiro(valor: unknown): number | null {
   const texto = textoOuNulo(valor);
@@ -69,7 +44,8 @@ function anoInteiro(valor: unknown): number | null {
 export function registroDaNorma(caminho: string, conteudo: string, indexarCorpo: boolean): RegistroNorma | null {
   const info = analisarCaminho(caminho);
   if (info === null) return null;
-  const { cabecalho, corpo } = separarCabecalho(conteudo);
+  // O índice guarda o que as ferramentas mostram: sem letras invisíveis e com parte do CPF escondida.
+  const { cabecalho, corpo } = separarCabecalho(limparParaSaida(conteudo).texto);
   const analise = analisarDocumento(cabecalho, corpo);
 
   let fonte = textoOuNulo(cabecalho['fonte']);
@@ -107,12 +83,13 @@ export function registroDaNorma(caminho: string, conteudo: string, indexarCorpo:
     numeroNormalizado: normalizarNumero(numero),
     data,
     ano,
-    titulo: textoOuNulo(cabecalho['titulo']) ?? analise.titulo ?? caminho,
+    titulo: (textoOuNulo(cabecalho['titulo']) ?? analise.titulo ?? caminho).replace(CODIGO_DO_SENADO, ''),
     ementa: ementa ?? analise.ementaDerivada,
     ementaDerivada: ementa === null && analise.ementaDerivada !== null,
-    situacao: textoOuNulo(cabecalho['situacao']),
+    situacao: situacaoDoCabecalho(cabecalho),
     revogada: typeof revogada === 'boolean' ? revogada : null,
-    vigenciaNaFonte: vigenciaNaFonte(cabecalho['forca_legal_fonte']),
+    vigenciaNaFonte: vigenciaDoCabecalho(cabecalho),
+    semVigor: semVigorNoCabecalho(cabecalho),
     versaoTexto,
     fonte,
     baixadoEm,

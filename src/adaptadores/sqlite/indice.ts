@@ -3,21 +3,30 @@ import { dirname } from 'node:path';
 import Database from 'better-sqlite3';
 import { ErroLeis } from '../../core/erros.js';
 import type { ConsultaIndice, GravadorIndice } from '../../core/portas.js';
+import { dataDoCaminho } from '../../core/relacoes.js';
 import { VERSAO_ESQUEMA } from '../../core/sincronizacao.js';
 import { dobrar } from '../../core/texto.js';
 import {
+  TIPOS_DE_RELACAO,
   VIGENCIAS_NA_FONTE,
+  type AtoDaRelacao,
   type Autoria,
   type Contagem,
+  type ContagemDePendencias,
+  type ContagemDeRelacoes,
   type Dimensao,
   type Esfera,
   type EstadoIndice,
   type FiltroNormas,
   type Norma,
+  type NormaRelacionada,
   type Pendencia,
   type RegistroAutoria,
+  type RegistroDeRelacoes,
   type RegistroNorma,
   type ResumoPendencias,
+  type SentidoDeRelacao,
+  type TipoDeRelacao,
   type VigenciaNaFonte,
 } from '../../core/tipos.js';
 
@@ -51,6 +60,7 @@ CREATE TABLE IF NOT EXISTS normas (
   situacao TEXT,
   revogada INTEGER,
   vigencia_fonte TEXT,
+  sem_vigor INTEGER NOT NULL DEFAULT 0,
   versao_texto TEXT,
   fonte TEXT,
   baixado_em TEXT,
@@ -107,10 +117,37 @@ CREATE TABLE IF NOT EXISTS pendencias (
   estado TEXT NOT NULL,
   motivo TEXT NOT NULL
 ) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS relacoes_arquivos (
+  caminho TEXT PRIMARY KEY,
+  objeto TEXT NOT NULL
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS relacoes_normas (
+  id INTEGER PRIMARY KEY,
+  caminho TEXT NOT NULL UNIQUE,
+  data TEXT,
+  arquivo TEXT,
+  sem_vigor INTEGER NOT NULL DEFAULT 0,
+  assuntos TEXT
+);
+CREATE INDEX IF NOT EXISTS relacoes_normas_arquivo ON relacoes_normas(arquivo) WHERE arquivo IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS relacoes (
+  agente INTEGER NOT NULL,
+  alvo INTEGER NOT NULL,
+  tipos INTEGER NOT NULL,
+  atos TEXT,
+  PRIMARY KEY (agente, alvo)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS relacoes_alvo ON relacoes(alvo);
 `;
 
 /** Colunas que entraram depois da primeira versão da tabela `normas`. Um índice antigo ganha as que faltam. */
-const COLUNAS_ACRESCENTADAS: ReadonlyArray<readonly [string, string]> = [['vigencia_fonte', 'TEXT']];
+const COLUNAS_ACRESCENTADAS: ReadonlyArray<readonly [string, string]> = [
+  ['vigencia_fonte', 'TEXT'],
+  ['sem_vigor', 'INTEGER NOT NULL DEFAULT 0'],
+];
 
 const COLUNAS_NORMA = [
   'caminho',
@@ -132,6 +169,7 @@ const COLUNAS_NORMA = [
   'situacao',
   'revogada',
   'vigencia_fonte',
+  'sem_vigor',
   'versao_texto',
   'fonte',
   'baixado_em',
@@ -165,6 +203,7 @@ interface LinhaNorma {
   situacao: string | null;
   revogada: number | null;
   vigencia_fonte: string | null;
+  sem_vigor: number;
   versao_texto: string | null;
   fonte: string | null;
   baixado_em: string | null;
@@ -217,6 +256,7 @@ function paraNorma(linha: LinhaNorma): Norma {
     situacao: linha.situacao,
     revogada: linha.revogada === null ? null : linha.revogada === 1,
     vigenciaNaFonte: paraVigencia(linha.vigencia_fonte),
+    semVigor: linha.sem_vigor === 1,
     versaoTexto: linha.versao_texto,
     fonte: linha.fonte,
     baixadoEm: linha.baixado_em,
@@ -248,6 +288,7 @@ function parametrosDaNorma(registro: RegistroNorma): ParametrosNorma {
     situacao: registro.situacao,
     revogada: registro.revogada === null ? null : registro.revogada ? 1 : 0,
     vigencia_fonte: registro.vigenciaNaFonte,
+    sem_vigor: registro.semVigor ? 1 : 0,
     versao_texto: registro.versaoTexto,
     fonte: registro.fonte,
     baixado_em: registro.baixadoEm,
@@ -299,16 +340,50 @@ function condicoes(filtro: FiltroNormas): Condicoes {
     sql.push('n.data <= ?');
     parametros.push(filtro.dataAte);
   }
-  // "Sem vigor" junta o que o cabeçalho marca como revogado e o que a fonte marca como sem vigor.
-  // As normas sem informação ficam do lado das não revogadas.
-  if (filtro.revogada === true) sql.push("(n.revogada = 1 OR n.vigencia_fonte = 'sem_vigor')");
-  if (filtro.revogada === false) sql.push("(n.revogada IS NOT 1 AND n.vigencia_fonte IS NOT 'sem_vigor')");
+  // A regra de semVigorNoCabecalho junta o que o cabeçalho diz sobre a vigência. As normas sem
+  // informação ficam do lado das não revogadas.
+  if (filtro.revogada !== undefined) sql.push(`n.sem_vigor = ${filtro.revogada ? 1 : 0}`);
   if (filtro.prefixo !== undefined) {
     sql.push("(n.caminho = ? OR n.caminho LIKE ? ESCAPE '\\')");
     parametros.push(filtro.prefixo, `${escaparLike(filtro.prefixo)}/%`);
   }
   return { sql, parametros };
 }
+
+/** Bit de um tipo de relação na coluna `tipos`. */
+function bitDaRelacao(tipo: TipoDeRelacao): number {
+  return 1 << TIPOS_DE_RELACAO.indexOf(tipo);
+}
+
+/** Máscara dos tipos pedidos. Sem tipos, vale qualquer relação. */
+function mascara(tipos: readonly TipoDeRelacao[]): number {
+  return (tipos.length === 0 ? TIPOS_DE_RELACAO : tipos).reduce((soma, tipo) => soma | bitDaRelacao(tipo), 0);
+}
+
+/**
+ * Dispositivos dos atos na coluna `atos`: { altera: ["art. 5º"], revoga: ["", "art. 7º"] }, com ""
+ * para a norma inteira. Um tipo sem dispositivos fica só no bit dele, e a coluna fica nula
+ * quando nenhum tem: é o caso da maioria.
+ */
+function codificarAtos(atos: readonly AtoDaRelacao[]): string | null {
+  const comDispositivos = atos.filter((ato) => ato.dispositivos.length > 0);
+  if (comDispositivos.length === 0) return null;
+  return JSON.stringify(Object.fromEntries(comDispositivos.map((ato) => [ato.tipo, ato.inteira ? ['', ...ato.dispositivos] : ato.dispositivos])));
+}
+
+function decodificarAtos(tipos: number, atos: string | null): AtoDaRelacao[] {
+  const lidos = (atos === null ? {} : JSON.parse(atos)) as Partial<Record<TipoDeRelacao, string[]>>;
+  return TIPOS_DE_RELACAO.filter((tipo) => (tipos & bitDaRelacao(tipo)) !== 0).map((tipo) => {
+    const lista = lidos[tipo] ?? [''];
+    return { tipo, inteira: lista.includes(''), dispositivos: lista.filter((dispositivo) => dispositivo !== '') };
+  });
+}
+
+/** Colunas da norma procurada e da outra, em cada sentido. */
+const LADOS: Readonly<Record<SentidoDeRelacao, { propria: string; outra: string }>> = {
+  recebidas: { propria: 'alvo', outra: 'agente' },
+  feitas: { propria: 'agente', outra: 'alvo' },
+};
 
 /** Origem e filtros de uma consulta, com ou sem FTS5. */
 function origem(fts: string | null, filtro: FiltroNormas): { de: string; onde: string; parametros: Parametro[] } {
@@ -571,13 +646,14 @@ export class IndiceSqlite implements ConsultaIndice, GravadorIndice {
     );
   }
 
-  caminhosComPendencia(caminhos: readonly string[]): string[] {
-    const saida: string[] = [];
+  pendenciasDosCaminhos(caminhos: readonly string[]): Pendencia[] {
+    const saida: Pendencia[] = [];
     for (let i = 0; i < caminhos.length; i += 400) {
       const fatia = caminhos.slice(i, i + 400);
       const marcas = fatia.map(() => '?').join(',');
-      const linhas = this.db.prepare<string[], { caminho: string }>(`SELECT caminho FROM pendencias WHERE caminho IN (${marcas})`).all(...fatia);
-      for (const linha of linhas) saida.push(linha.caminho);
+      saida.push(
+        ...this.db.prepare<string[], Pendencia>(`SELECT caminho, estado, motivo FROM pendencias WHERE caminho IN (${marcas})`).all(...fatia),
+      );
     }
     return saida;
   }
@@ -592,10 +668,93 @@ export class IndiceSqlite implements ConsultaIndice, GravadorIndice {
     );
   }
 
+  contarPendenciasPorMotivo(filtro: FiltroNormas): ContagemDePendencias[] {
+    const { sql, parametros } = condicoes(filtro);
+    const onde = sql.length > 0 ? `WHERE ${sql.join(' AND ')}` : '';
+    return this.db
+      .prepare<Parametro[], ContagemDePendencias>(
+        `SELECT p.estado AS estado, p.motivo AS motivo, count(*) AS quantidade FROM pendencias p JOIN normas n ON n.caminho = p.caminho ${onde}
+         GROUP BY p.estado, p.motivo ORDER BY quantidade DESC, p.estado, p.motivo`,
+      )
+      .all(...parametros);
+  }
+
   resumoDasPendencias(): ResumoPendencias {
     const total = this.db.prepare<[], { total: number }>('SELECT count(*) AS total FROM pendencias').get()?.total ?? 0;
     // O sync grava texto vazio quando o registro não informa a data ou o critério.
     return { data: this.lerMeta('pendencias_data') || null, criterio: this.lerMeta('pendencias_criterio') || null, total };
+  }
+
+  relacoesDe(parametros: {
+    caminho: string;
+    sentido: SentidoDeRelacao;
+    tipos: readonly TipoDeRelacao[];
+    limite: number;
+    deslocamento: number;
+  }): NormaRelacionada[] {
+    const { propria, outra } = LADOS[parametros.sentido];
+    return this.db
+      .prepare<
+        Parametro[],
+        { caminho: string; titulo: string | null; data: string | null; sem_vigor: number; no_indice: number; tipos: number; atos: string | null }
+      >(
+        // A data do cabeçalho vale mais que a do nome do arquivo, que nos estados é só o ano.
+        `SELECT o.caminho, n.titulo, coalesce(n.data, o.data) AS data, coalesce(n.sem_vigor, o.sem_vigor) AS sem_vigor,
+                n.id IS NOT NULL AS no_indice, r.tipos, r.atos
+         FROM relacoes_normas p JOIN relacoes r ON r.${propria} = p.id JOIN relacoes_normas o ON o.id = r.${outra}
+              LEFT JOIN normas n ON n.caminho = o.caminho
+         WHERE p.caminho = ? AND (r.tipos & ?) <> 0
+         ORDER BY coalesce(n.data, o.data) DESC, o.caminho DESC LIMIT ? OFFSET ?`,
+      )
+      .all(parametros.caminho, mascara(parametros.tipos), parametros.limite, parametros.deslocamento)
+      .map((linha) => ({
+        caminho: linha.caminho,
+        titulo: linha.titulo,
+        data: linha.data,
+        semVigor: linha.sem_vigor === 1,
+        noIndice: linha.no_indice === 1,
+        atos: decodificarAtos(linha.tipos, linha.atos),
+      }));
+  }
+
+  contarRelacionadas(parametros: { caminho: string; sentido: SentidoDeRelacao; tipos: readonly TipoDeRelacao[] }): number {
+    return (
+      this.db
+        .prepare<[string, number], { total: number }>(
+          `SELECT count(*) AS total FROM relacoes_normas p JOIN relacoes r ON r.${LADOS[parametros.sentido].propria} = p.id
+           WHERE p.caminho = ? AND (r.tipos & ?) <> 0`,
+        )
+        .get(parametros.caminho, mascara(parametros.tipos))?.total ?? 0
+    );
+  }
+
+  contarRelacoes(caminho: string): ContagemDeRelacoes {
+    const contar = (sentido: SentidoDeRelacao): Partial<Record<TipoDeRelacao, number>> => {
+      const contagem: Partial<Record<TipoDeRelacao, number>> = {};
+      const linhas = this.db
+        .prepare<[string], { tipos: number; total: number }>(
+          `SELECT r.tipos, count(*) AS total FROM relacoes_normas p JOIN relacoes r ON r.${LADOS[sentido].propria} = p.id
+           WHERE p.caminho = ? GROUP BY r.tipos`,
+        )
+        .all(caminho);
+      for (const tipo of TIPOS_DE_RELACAO) {
+        const total = linhas.reduce((soma, linha) => soma + ((linha.tipos & bitDaRelacao(tipo)) === 0 ? 0 : linha.total), 0);
+        if (total > 0) contagem[tipo] = total;
+      }
+      return contagem;
+    };
+    return { recebidas: contar('recebidas'), feitas: contar('feitas') };
+  }
+
+  assuntosDe(caminho: string): string[] {
+    const linha = this.db
+      .prepare<[string], { assuntos: string | null }>('SELECT assuntos FROM relacoes_normas WHERE caminho = ?')
+      .get(caminho);
+    return linha?.assuntos == null ? [] : (JSON.parse(linha.assuntos) as string[]);
+  }
+
+  contarNormasComRelacoes(): number {
+    return this.db.prepare<[], { total: number }>('SELECT count(*) AS total FROM relacoes_normas WHERE arquivo IS NOT NULL').get()?.total ?? 0;
   }
 
   // -------------------------------------------------------------------------
@@ -620,6 +779,9 @@ export class IndiceSqlite implements ConsultaIndice, GravadorIndice {
       DELETE FROM signatarios;
       DELETE FROM falhas_arquivos;
       DELETE FROM pendencias;
+      DELETE FROM relacoes;
+      DELETE FROM relacoes_normas;
+      DELETE FROM relacoes_arquivos;
       DELETE FROM meta;
     `);
   }
@@ -765,6 +927,56 @@ export class IndiceSqlite implements ConsultaIndice, GravadorIndice {
       this.db.exec('DELETE FROM pendencias');
       for (const pendencia of lista) inserir.run(pendencia.caminho, pendencia.estado, pendencia.motivo);
     })(pendentes);
+  }
+
+  arquivosDeRelacoes(): Map<string, string> {
+    return new Map(
+      this.db
+        .prepare<[], { caminho: string; objeto: string }>('SELECT caminho, objeto FROM relacoes_arquivos')
+        .all()
+        .map((linha): [string, string] => [linha.caminho, linha.objeto]),
+    );
+  }
+
+  /** Apaga as relações de um arquivo. Roda dentro de uma transação. */
+  private apagarRelacoes(arquivo: string): void {
+    this.db.prepare<[string]>('DELETE FROM relacoes WHERE agente IN (SELECT id FROM relacoes_normas WHERE arquivo = ?)').run(arquivo);
+    this.db.prepare<[string]>('UPDATE relacoes_normas SET arquivo = NULL, assuntos = NULL, sem_vigor = 0 WHERE arquivo = ?').run(arquivo);
+  }
+
+  podarRelacoes(): void {
+    this.db.exec('DELETE FROM relacoes_normas WHERE arquivo IS NULL AND NOT EXISTS (SELECT 1 FROM relacoes r WHERE r.alvo = relacoes_normas.id)');
+  }
+
+  gravarRelacoes(arquivo: string, objeto: string, registros: readonly RegistroDeRelacoes[]): void {
+    const idPorCaminho = this.db.prepare<[string], { id: number }>('SELECT id FROM relacoes_normas WHERE caminho = ?');
+    const inserir = this.db.prepare<[string, string | null]>('INSERT INTO relacoes_normas (caminho, data) VALUES (?, ?)');
+    const declarar = this.db.prepare<[string, number, string | null, number]>(
+      'UPDATE relacoes_normas SET arquivo = ?, sem_vigor = ?, assuntos = ? WHERE id = ?',
+    );
+    const ligar = this.db.prepare<[number, number, number, string | null]>(
+      'INSERT OR REPLACE INTO relacoes (agente, alvo, tipos, atos) VALUES (?, ?, ?, ?)',
+    );
+    const idDe = (caminho: string): number =>
+      idPorCaminho.get(caminho)?.id ?? Number(inserir.run(caminho, dataDoCaminho(caminho)).lastInsertRowid);
+    this.db.transaction((lista: readonly RegistroDeRelacoes[]) => {
+      this.apagarRelacoes(arquivo);
+      for (const registro of lista) {
+        const agente = idDe(registro.caminho);
+        declarar.run(arquivo, registro.semVigor ? 1 : 0, registro.assuntos.length === 0 ? null : JSON.stringify(registro.assuntos), agente);
+        for (const alvo of registro.alvos) {
+          ligar.run(agente, idDe(alvo.caminho), mascara(alvo.atos.map((ato) => ato.tipo)), codificarAtos(alvo.atos));
+        }
+      }
+      this.db.prepare<[string, string]>('INSERT OR REPLACE INTO relacoes_arquivos (caminho, objeto) VALUES (?, ?)').run(arquivo, objeto);
+    })(registros);
+  }
+
+  removerRelacoes(arquivo: string): void {
+    this.db.transaction(() => {
+      this.apagarRelacoes(arquivo);
+      this.db.prepare<[string]>('DELETE FROM relacoes_arquivos WHERE caminho = ?').run(arquivo);
+    })();
   }
 
   contarNormas(): number {

@@ -368,6 +368,68 @@ describe('sincronização com um repositório git local', () => {
     expect(indice.resumoDasPendencias()).toEqual({ data: null, criterio: null, total: 0 });
   });
 
+  it('grava as relações entre normas do escopo, só relê o arquivo que mudou e não para quando a leitura falha', async () => {
+    const DAS_LEIS = 'federal/_relacoes/leis-ordinarias/2000.jsonl';
+    const DAS_MPS = 'federal/_relacoes/medidas-provisorias/2000.jsonl';
+    const CC = 'leis-ordinarias/2002/lei-10406-2002-01-10';
+    const CDC = 'leis-ordinarias/1990/lei-8078-1990-09-11';
+    // Relações inventadas para o teste.
+    gravarNaOrigem(DAS_LEIS, `${JSON.stringify({ norma: CC, altera: { [CDC]: ['Art. 5'] } })}\n`);
+    gravarNaOrigem(DAS_MPS, `${JSON.stringify({ norma: 'medidas-provisorias/2001/mpv-2200-2-2001-08-24', menciona: { [CDC]: [] } })}\n`);
+    gravarNaOrigem('federal/_relacoes/LEIA-ME.md', 'Não é um arquivo de relações.\n');
+    gravarNaOrigem('estaduais/_relacoes/SP.jsonl', `${JSON.stringify({ norma: 'SP/leis-ordinarias/2000/lei-1-2000', revoga: { 'SP/leis-ordinarias/1999/lei-2-1999': [''] } })}\n`);
+    commitar('Acrescenta as relações entre normas');
+    const recebidas = (): Record<string, number | undefined> => indice.contarRelacoes(CAMINHO_CDC).recebidas;
+
+    // O arquivo das relações não é norma, e o dos estados fica fora do escopo.
+    expect(await sync(['federal'])).toMatchObject({ modo: 'incremental', gravadas: 0, relacoes: 2 });
+    expect(recebidas()).toEqual({ altera: 1, menciona: 1 });
+    expect([...indice.arquivosDeRelacoes().keys()].sort()).toEqual([DAS_LEIS, DAS_MPS]);
+    expect(await sync(['federal'])).toMatchObject({ modo: 'sem_mudancas', relacoes: 2 });
+
+    // Só o arquivo que mudou é lido de novo.
+    gravarNaOrigem(DAS_LEIS, `${JSON.stringify({ norma: CC, acrescenta: { [CDC]: ['Art. 54-A'] } })}\n`);
+    commitar('Atualiza as relações');
+    const lidos: string[] = [];
+    const comContagem = await syncComAvisos((gitDoSync) => {
+      const ler = gitDoSync.lerObjeto.bind(gitDoSync);
+      gitDoSync.lerObjeto = (objeto) => {
+        lidos.push(objeto);
+        return ler(objeto);
+      };
+    });
+    expect(comContagem.avisos).toEqual([]);
+    expect(lidos).toEqual([git(origem, ['rev-parse', `HEAD:${DAS_LEIS}`]).trim()]);
+    expect(recebidas()).toEqual({ acrescenta: 1, menciona: 1 });
+
+    // A leitura falha: o que está no índice fica, e o sync seguinte tenta de novo.
+    gravarNaOrigem(DAS_LEIS, `${JSON.stringify({ norma: CC, revoga: { [CDC]: ['Art. 6'] } })}\n`);
+    commitar('Atualiza as relações outra vez');
+    const semLeitura = await syncComAvisos((gitDoSync) => {
+      gitDoSync.lerObjeto = () => Promise.reject(new Error('git cat-file falhou: sem rede'));
+    });
+    expect(semLeitura.avisos).toEqual([expect.stringContaining('não foi possível ler um arquivo de relações')]);
+    expect(recebidas()).toEqual({ acrescenta: 1, menciona: 1 });
+    await sync(['federal']);
+    expect(recebidas()).toEqual({ revoga: 1, menciona: 1 });
+
+    // Um arquivo ilegível também não apaga o que o índice tem.
+    gravarNaOrigem(DAS_LEIS, '<html>erro</html>\n');
+    commitar('Quebra um arquivo de relações');
+    const quebrado = await syncComAvisos();
+    expect(quebrado.avisos).toEqual([expect.stringContaining('não tem o formato esperado')]);
+    expect(recebidas()).toEqual({ revoga: 1, menciona: 1 });
+
+    // Com o estado no escopo, entra o arquivo da UF; fora dele, as relações saem.
+    expect(await sync(['federal', 'estaduais/SP'])).toMatchObject({ relacoes: 3 });
+    expect(await sync(['constituicao'])).toMatchObject({ relacoes: 0 });
+    expect(indice.arquivosDeRelacoes().size).toBe(0);
+
+    git(origem, ['rm', '-rq', 'federal/_relacoes', 'estaduais/_relacoes']);
+    commitar('Remove as relações do teste');
+    expect(await sync(['federal'])).toMatchObject({ relacoes: 0 });
+  });
+
   it('lista os arquivos de uma árvore com o identificador de cada um, sem baixar o conteúdo', async () => {
     const pasta = 'scripts/arvore-de-teste';
     // Um nome com espaço e acento: com -z, o ls-tree não põe aspas nem escapes no caminho.

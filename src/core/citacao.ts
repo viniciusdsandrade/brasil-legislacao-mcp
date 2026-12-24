@@ -1,6 +1,7 @@
 import { CAMINHO_CONSTITUICAO, validarCaminho } from './caminho.js';
 import { dobrar } from './texto.js';
 import type { Esfera } from './tipos.js';
+import { lerTribunal } from './vocabulario.js';
 
 export interface DispositivoCitado {
   artigo?: string | undefined;
@@ -34,6 +35,8 @@ export interface ReferenciaCitacao {
   esfera: Esfera | null;
   uf: string | null;
   tribunal: string | null;
+  /** Tipo do cabeçalho, sem acento, quando a pasta guarda mais de um tipo com os mesmos números. */
+  tipo: string | null;
   dispositivo: DispositivoCitado | null;
 }
 
@@ -60,7 +63,12 @@ export function normalizarNumero(bruto: string | null | undefined): string | nul
   return `${encontrado[1] ?? '0'}${encontrado[2] ?? ''}`;
 }
 
-const TIPOS_CITACAO: ReadonlyArray<readonly [RegExp, readonly string[]]> = [
+/** Forma do tipo, pastas e, quando a pasta mistura tipos com os mesmos números, o tipo do cabeçalho. */
+const TIPOS_CITACAO: ReadonlyArray<readonly [RegExp, readonly string[], string?]> = [
+  // "AI" é também a sigla de agravo de instrumento: só vale com o hífen ou colada ao número.
+  [/^(?:ato institucional\b|ai(?=\s*-?\s*(?:n[º°o.]*\s*)?\d{1,2}(?!\d)))/, ['atos-institucionais'], 'ato institucional'],
+  [/^ato do comando supremo da revolucao\b/, ['atos-institucionais'], 'ato do comando supremo da revolucao'],
+  [/^ato complementar\b/, ['atos-complementares']],
   [/^(?:lei complementar|lcp?)\b/, ['leis-complementares']],
   [/^lei delegada\b/, ['leis-delegadas']],
   [/^lei organica\b/, ['lei-organica']],
@@ -86,6 +94,8 @@ const TIPOS_URN: Readonly<Record<string, readonly string[]>> = {
   'medida.provisoria': ['medidas-provisorias'],
   'emenda.constitucional': ['emendas-constitucionais'],
   constituicao: ['constituicao'],
+  'ato.institucional': ['atos-institucionais'],
+  'ato.complementar': ['atos-complementares'],
 };
 
 interface ApelidoNorma {
@@ -143,7 +153,49 @@ const APELIDOS_NORMA: ReadonlyMap<string, ApelidoNorma> = apelidos([
 const CONSTITUICAO =
   /^(?:a\s+)?(?:cf(?:\s*\/\s*(?:19)?88|88)?|crfb(?:\s*\/\s*(?:19)?88)?|constituicao(?:\s+(?:federal|da republica|federativa|do brasil|brasileira|de 1988))*)\.?$/;
 const ADCT = /^(?:o\s+)?(?:adct|ato das disposicoes constitucionais transitorias)\.?$/;
-const TRIBUNAIS = /(stf|stj|tst|tse|stm|tcu|tnu|trf\s*\d)\s*$/;
+
+/** Número depois do tipo: "13", "nº 5.867", "-5". */
+const NUMERO_DO_JULGADO = /^[\s-]*(?:n[º°o.]*\s*)?(\d{1,3}(?:\.\d{3})+|\d+)(?!\d)/;
+
+interface TipoDeJulgado {
+  padrao: RegExp;
+  pastas: readonly string[];
+  /** Tribunal de quem julga sempre a classe, quando a citação não diz outro. */
+  tribunal?: string;
+}
+
+/** Classes de julgado com número próprio, pela sigla ou pelo nome. */
+const JULGADOS: readonly TipoDeJulgado[] = [
+  { padrao: /^(?:irdr|incidente de resolucao de demandas repetitivas)\b/, pastas: ['irdr'] },
+  { padrao: /^(?:iac|(?:incidente de )?assuncao de competencia)\b/, pastas: ['iac'] },
+  { padrao: /^(?:puil|pedido de uniformizacao(?: de interpretacao de lei)?)\b/, pastas: ['puil'] },
+  { padrao: /^(?:pn|precedente normativo)\b/, pastas: ['precedente-normativo'], tribunal: 'tst' },
+  { padrao: /^(?:adi|adin|acao direta de inconstitucionalidade)\b(?! por omissao)/, pastas: ['adi'], tribunal: 'stf' },
+  { padrao: /^(?:ado|acao direta de inconstitucionalidade por omissao)\b/, pastas: ['ado'], tribunal: 'stf' },
+  { padrao: /^(?:adc|acao declaratoria de constitucionalidade)\b/, pastas: ['adc'], tribunal: 'stf' },
+  { padrao: /^(?:adpf|arguicao de descumprimento de preceito fundamental)\b/, pastas: ['adpf'], tribunal: 'stf' },
+];
+
+const ORIENTACAO = /^(?:oj|orientacao jurisprudencial)\b/;
+
+/**
+ * Número de uma orientação jurisprudencial do TST, como no acervo: a seção e o número
+ * ("SDI1-384", "SDI1T-37", "SDC-5", "TP/OE-1"). Cada seção tem numeração própria: sem ela, a
+ * citação não aponta para uma orientação só, e o resultado é null.
+ */
+function numeroDaOrientacao(texto: string): string | null {
+  const dissidios = /\bs(?:b)?di\s*-?\s*(1|2|ii|i)\s*(t)?(?![a-z])/.exec(texto);
+  const coletivos = /\bsdc\b/.exec(texto);
+  const pleno = /\btribunal pleno(?:\s*\/\s*orgao especial)?|\btp\s*\/\s*oe\b|\borgao especial\b/.exec(texto);
+  const secao = dissidios ?? coletivos ?? pleno;
+  if (secao === null) return null;
+  const numero = /\d{1,4}/.exec(texto.replace(secao[0], ' '))?.[0];
+  if (numero === undefined) return null;
+  if (dissidios === null) return `${coletivos === null ? 'TP/OE' : 'SDC'}-${Number(numero)}`;
+  const segunda = dissidios[1] === '2' || dissidios[1] === 'ii';
+  const transitoria = dissidios[2] !== undefined || /\btransitoria\b/.test(texto);
+  return `SDI${segunda ? '2' : '1'}${transitoria && !segunda ? 'T' : ''}-${Number(numero)}`;
+}
 
 function anosDe(texto: string, anoAtual: number): number[] {
   if (texto.length === 4) return [Number(texto)];
@@ -217,11 +269,31 @@ function citacaoVazia(): ReferenciaCitacao {
     esfera: null,
     uf: null,
     tribunal: null,
+    tipo: null,
     dispositivo: null,
   };
 }
 
 function lerJurisprudencia(norma: string, citacao: ReferenciaCitacao): boolean {
+  if (ORIENTACAO.test(norma)) {
+    citacao.esfera = 'jurisprudencia';
+    citacao.tribunal = 'tst';
+    citacao.pastas = ['orientacao-jurisprudencial'];
+    citacao.numero = numeroDaOrientacao(norma.replace(ORIENTACAO, ' '));
+    return true;
+  }
+  for (const julgado of JULGADOS) {
+    const tipo = julgado.padrao.exec(norma);
+    if (tipo === null) continue;
+    const resto = norma.slice(tipo[0].length);
+    const numero = NUMERO_DO_JULGADO.exec(resto);
+    if (numero === null) return false;
+    citacao.esfera = 'jurisprudencia';
+    citacao.tribunal = lerTribunal(resto.slice(numero[0].length)) ?? julgado.tribunal ?? null;
+    citacao.pastas = [...julgado.pastas];
+    citacao.numero = normalizarNumero(numero[1] ?? null);
+    return true;
+  }
   const vinculante = /^(?:sumula vinculante|sv)\s*(?:n[º°o.]*\s*)?(\d{1,4})\b/.exec(norma);
   if (vinculante) {
     citacao.esfera = 'jurisprudencia';
@@ -232,21 +304,20 @@ function lerJurisprudencia(norma: string, citacao: ReferenciaCitacao): boolean {
   }
   const sumula = /^sumula\s*(?:n[º°o.]*\s*)?(\d{1,4})\b(.*)$/.exec(norma);
   if (sumula) {
-    const tribunal = TRIBUNAIS.exec((sumula[2] ?? '').trim());
     citacao.esfera = 'jurisprudencia';
-    citacao.tribunal = tribunal ? (tribunal[1] ?? '').replace(/\s+/g, '') : null;
+    citacao.tribunal = lerTribunal(sumula[2] ?? '');
     citacao.pastas = ['sumulas'];
     citacao.numero = normalizarNumero(sumula[1] ?? null);
     return true;
   }
   const tema = /^tema\s*(?:n[º°o.]*\s*)?(\d{1,2}(?:\.\d{3})+|\d{1,5})\b(.*)$/.exec(norma);
   if (tema) {
-    const tribunal = TRIBUNAIS.exec((tema[2] ?? '').trim())?.[1] ?? null;
+    const tribunal = lerTribunal(tema[2] ?? '');
     const pastas =
       tribunal === 'stf'
         ? ['repercussao-geral', 'tema-de-repercussao-geral']
         : tribunal === 'stj'
-          ? ['repetitivos', 'tema-repetitivo']
+          ? ['repetitivos', 'tema-repetitivo', 'relevancia']
           : tribunal === 'tnu'
             ? ['uniformizacao']
             : ['repercussao-geral', 'tema-de-repercussao-geral', 'repetitivos', 'tema-repetitivo', 'uniformizacao'];
@@ -309,10 +380,11 @@ export function analisarReferencia(texto: string, anoAtual: number = new Date().
   if (lerJurisprudencia(norma, citacao)) return citacao;
 
   let resto = norma;
-  for (const [padrao, pastas] of TIPOS_CITACAO) {
+  for (const [padrao, pastas, tipoDoCabecalho] of TIPOS_CITACAO) {
     const tipo = padrao.exec(resto);
     if (tipo) {
       citacao.pastas = [...pastas];
+      citacao.tipo = tipoDoCabecalho ?? null;
       resto = resto.slice(tipo[0].length);
       break;
     }
@@ -324,7 +396,8 @@ export function analisarReferencia(texto: string, anoAtual: number = new Date().
     if (valor === 'distrital') citacao.uf = 'DF';
     resto = resto.slice(qualificador[0].length);
   }
-  const numero = /^\s*(?:n[º°o.]*\s*)?(\d{1,3}(?:\.\d{3})+|\d+)(-(?:\d{1,3}|[a-z]))?(?![\d.])/.exec(resto);
+  // O hífen antes do número é o de "AI-5".
+  const numero = /^\s*(?:-\s*)?(?:n[º°o.]*\s*)?(\d{1,3}(?:\.\d{3})+|\d+)(-(?:\d{1,3}|[a-z]))?(?![\d.])/.exec(resto);
   if (!numero) return null;
   citacao.numero = normalizarNumero(`${numero[1] ?? ''}${numero[2] ?? ''}`);
   const aposNumero = resto.slice(numero[0].length);

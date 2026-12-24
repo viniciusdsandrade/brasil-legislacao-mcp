@@ -1,4 +1,4 @@
-import { normalizarChave } from './texto.js';
+import { dobrar, normalizarChave, slug } from './texto.js';
 
 /**
  * Vocabulário canônico do acervo, igual ao CANONICO de scripts/comum.py:
@@ -63,6 +63,16 @@ export const CANONICO: ReadonlyMap<string, readonly [string, string]> = new Map<
   ['ajuste sinief', ['ajustes-sinief', 'Ajuste SINIEF']],
   ['sumula', ['sumulas', 'Súmula']],
   ['sumula vinculante', ['sumulas-vinculantes', 'Súmula Vinculante']],
+  ['ato institucional', ['atos-institucionais', 'Ato Institucional']],
+  ['ato do comando supremo da revolucao', ['atos-institucionais', 'Ato do Comando Supremo da Revolução']],
+  ['ato complementar', ['atos-complementares', 'Ato Complementar']],
+  ['alvara', ['alvaras-e-cartas', 'Alvará']],
+  ['carta de lei', ['alvaras-e-cartas', 'Carta de Lei']],
+  ['carta regia', ['alvaras-e-cartas', 'Carta Régia']],
+  ['carta imperial', ['alvaras-e-cartas', 'Carta Imperial']],
+  ['proclamacao', ['alvaras-e-cartas', 'Proclamação']],
+  ['decreto do poder legislativo nao numerado', ['decretos-legislativos', 'Decreto do Poder Legislativo (não numerado)']],
+  ['carta circular', ['cartas-circulares', 'Carta Circular']],
   ['tratado', ['tratados', 'Tratado']],
   ['convencao', ['tratados', 'Convenção']],
 ]);
@@ -83,6 +93,16 @@ const APELIDOS_TIPO: ReadonlyMap<string, string> = new Map<string, string>([
   ['res', 'resolucoes'],
   ['rdc', 'resolucoes'],
   ['sv', 'sumulas-vinculantes'],
+  ['ai', 'atos-institucionais'],
+  ['oj', 'orientacao-jurisprudencial'],
+  ['pn', 'precedente-normativo'],
+  ['incidente de resolucao de demandas repetitivas', 'irdr'],
+  ['incidente de assuncao de competencia', 'iac'],
+  ['assuncao de competencia', 'iac'],
+  ['pedido de uniformizacao de interpretacao de lei', 'puil'],
+  ['acao direta de inconstitucionalidade', 'adi'],
+  ['acao declaratoria de constitucionalidade', 'adc'],
+  ['arguicao de descumprimento de preceito fundamental', 'adpf'],
   ['lei federal', 'leis-ordinarias'],
   ['lei estadual', 'leis-ordinarias'],
   ['lei municipal', 'leis-ordinarias'],
@@ -133,7 +153,42 @@ export function chaveDeTipoDaNorma(tipoCabecalho: string | null, pasta: string |
   return chaveDeTipo(tipoCabecalho) ?? pasta;
 }
 
+/** Rótulos das chaves de jurisprudência, que não estão no CANONICO: o acervo usa a sigla no campo tipo. */
+const ROTULO_DO_JULGADO: ReadonlyMap<string, string> = new Map([
+  ['irdr', 'Incidente de resolução de demandas repetitivas (IRDR)'],
+  ['iac', 'Incidente de assunção de competência (IAC)'],
+  ['puil', 'Pedido de uniformização de interpretação de lei (PUIL)'],
+  ['adi', 'Ação direta de inconstitucionalidade (ADI)'],
+  ['adc', 'Ação declaratória de constitucionalidade (ADC)'],
+  ['ado', 'Ação direta de inconstitucionalidade por omissão (ADO)'],
+  ['adpf', 'Arguição de descumprimento de preceito fundamental (ADPF)'],
+]);
+
 /** Rótulo legível de uma chave de tipo. */
 export function rotuloDeChave(chave: string): string | null {
-  return ROTULO_DA_PASTA.get(chave) ?? null;
+  return ROTULO_DA_PASTA.get(chave) ?? ROTULO_DO_JULGADO.get(chave) ?? null;
+}
+
+const TRIBUNAL_REGIONAL = /\b(trf|trt)\s*[-/]?\s*(?:d[ao]\s+)?(\d{1,2})\s*[ªa]?(?:\s*regiao)?$/;
+const TRIBUNAL_DE_JUSTICA = /\btj\s*[-/]?\s*(dft|[a-z]{2})$/;
+const TRIBUNAL_SUPERIOR = /\b(stf|stj|tst|tse|stm|tcu|tnu)$/;
+
+/**
+ * Sigla do tribunal no fim de um texto, como nas pastas do acervo: "TRF da 4ª Região" vira
+ * "trf4", "TJ/SP" vira "tjsp". Devolve null quando o texto não termina num tribunal conhecido.
+ */
+export function lerTribunal(texto: string): string | null {
+  const limpo = dobrar(texto).trim().replace(/[.)]+$/, '');
+  const superior = TRIBUNAL_SUPERIOR.exec(limpo);
+  if (superior) return superior[1] ?? null;
+  const regional = TRIBUNAL_REGIONAL.exec(limpo);
+  if (regional) return `${regional[1] ?? ''}${Number(regional[2])}`;
+  const justica = TRIBUNAL_DE_JUSTICA.exec(limpo);
+  if (justica) return justica[1] === 'df' ? 'tjdft' : `tj${justica[1] ?? ''}`;
+  return null;
+}
+
+/** Chave de tribunal para filtrar: a sigla reconhecida ou, sem ela, o slug do texto. */
+export function chaveDeTribunal(texto: string): string {
+  return lerTribunal(texto) ?? slug(texto);
 }

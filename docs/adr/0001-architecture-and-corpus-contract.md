@@ -143,7 +143,7 @@ The parser finds articles (`Art.`, `Artigo`), paragraphs (`§`, `Parágrafo úni
 
 ### D12. Tool contract
 
-The tools are `leis_buscar`, `leis_obter`, `leis_facetas`, `leis_cobertura` and `leis_autoria`. All have `readOnlyHint` and `idempotentHint`. The analysis gave these changes to the first contract:
+The tools are `leis_buscar`, `leis_obter`, `leis_relacoes` (D32), `leis_facetas`, `leis_cobertura` and `leis_autoria`. All have `readOnlyHint` and `idempotentHint`. The analysis gave these changes to the first contract:
 
 1. `leis_buscar` has the parameter `alcance` (`cabecalho` or `texto`). `cabecalho` searches the title and the summary. `texto` searches the body.
 2. `leis_obter` has the parameters `bloco`, `esfera` and `uf`, because a number and a year are not unique across spheres. Without a sphere, a citation prefers the federal norm and tells about the other matches. When the result is from another sphere, the result has a notice. The notice also tells when the federal sphere is not in the local scope. A citation of a state constitution has no number: the UF, from the citation or from the parameter `uf`, selects the norm in the folder `constituicao` of the UF.
@@ -265,9 +265,136 @@ The sync reads the folder when the commit has it. Else it reads the single file 
 4. When git cannot list the folder or read a file, or a file does not have the expected format, the sync gives a warning with the name of the file. It keeps the pending norms that the index has and does not write the new identifier, so the next sync reads the folder again. This rule is different from the rule of the single file in D26, because one bad file must not remove all pending norms. A folder without a `.json` file has the same result.
 5. When the commit has neither the folder nor the single file, the sync removes the pending norms from the index, as before. Now it also gives a warning.
 
+### D28. Classes of pending integrity
+
+In December 2026 the registry of D26 has new states. On 2026-12-06 it has 48,968 norms and 24 states. For 24,187 of these norms, the file does not have the text of the act:
+
+- `pagina_em_imagem_sem_transcricao` in GO (13,175 norms) and CE (4): the page of the source has only the heading and the summary, and the text is in a scanned file.
+- `somente_ficha_do_catalogo` (10,932 norms, 10,924 of them in SC): the source publishes only the catalogue card of the act.
+- `texto_de_outro_ato_na_fonte` (76 norms): the page of the source has the text of a different act.
+
+The notice of D26 told for all pending norms that the text is preserved. These files also looked complete: the body is not empty, so `sem_texto` was false, and in GO the header has `versao_texto: "compilada (Legisla Goiás)"`.
+
+The service now gives a class to each pending norm. The class comes from the state of the registry. Only the state `pagina_em_imagem_sem_transcricao` also needs the reason, because BCB (485 norms) and RS (32) use this state for a text with only some pages missing. A state that the service does not know gets the class `outra`.
+
+| Class | Meaning | Norms on 2026-12-06 |
+| --- | --- | ---: |
+| `sem_texto_do_ato` | The file has only what the source publishes as text: the heading and the summary, or the catalogue card. | 24,111 |
+| `texto_de_outro_ato` | The page of the source has the text of a different act. | 76 |
+| `texto_incompleto` | The source cuts the text, or a page is only an image. | 524 |
+| `trecho_ilegivel` | The conversion did not recover the letters of some parts. | 250 |
+| `anexo_ausente` | The text may not have an annex, a supplement or another object. | 21,056 |
+| `imagem_ausente` | The text does not have an image from the body of the act. | 2,944 |
+| `caracteres_divergentes` | The text may have characters that are different from the source. | 0 |
+| `outra` | Other cases. | 7 |
+
+1. The item of a pending norm has the field `pendencia` with the class. For the first two classes, the item also has `sem_texto: true`.
+2. `leis_obter` gives the class in `integralidade.classe`. For the first two classes, the notice of the registry is the first notice, and it does not tell that the text is preserved. For the first four classes, the notice tells what is missing. For `imagem_ausente`, the notice tells that the text is preserved and that an image is missing. The other three classes keep the notices of D26.
+3. `leis_obter` still returns what the file has, because the registry can be wrong or late. On 2026-12-06, 3 of the 24,111 files of the class `sem_texto_do_ato` have articles, all in GO. For example, `estaduais/GO/decretos/2021/dec-10017-2021-id104734.md` has its two articles, and the file stops at the title of the annexes. When the registry gives this class and the file has articles, `leis_obter` adds a second notice with the number of articles. `leis_buscar` does not open the file, so its item shows only what the registry says.
+4. When the client asks for a provision that the file does not have, the error tells what the registry says: the file does not have the text of the act (class `sem_texto_do_ato`, file without articles), or the file has the text of a different act (class `texto_de_outro_ato`). This error has no suggestions of other articles.
+5. `leis_cobertura` gives the number of norms of each class in `integralidade.por_classe`. The gap line names the classes and does not tell that the text is preserved.
+
+The service finds the class when the tool answers, from the state and the reason that the index has. The registry has only 261 different pairs of state and reason. Thus this change needs no new column and no new sync.
+
+### D29. Body search without struck text
+
+The FTS5 index does not have struck text: the sync removes it from the body, with the rules of D9, before it writes the body. ripgrep reads the files, so a body search without `LEIS_CORPO` also matched struck text, which is revoked or changed text. The item did not tell this, and the snippet could be the struck line. On 2026-12-06, 44,759 files have struck text, and 42,742 of them are in `estaduais` (MS, ES, PR, SC and GO have the most). Of these state files, 671 have the phrase `regime jurídico`, and 230 of them have it only in struck text. `estaduais/MS/decretos/2015/dec-14115-2015-c83dbfa11291.md` is a revoked decree with all its text struck: a search for a phrase of its article 1 found it.
+
+The service now checks the files that ripgrep finds:
+
+1. The index tells which norms have struck text (`tem_tachado`). The service reads only these files again, through the port of the corpus, 16 files at a time. The other norms need no check.
+2. The check removes the struck text from the body with the function that `leis_obter` uses, so the rules of D9 are the same. The header stays as it is: it has no struck text, and a match in the header counts, as before.
+3. Each pattern must match a line of the clean file. Else the norm stays out of the result. `total` and the cursor count only the norms that stay.
+4. The snippet of a norm with struck text comes from this check: it is the first line of the clean file that matches a pattern. ripgrep gives the snippet of the other norms.
+5. When a norm stays out, the result has a notice in `avisos` with the number of these norms and up to three paths. The notice tells the client to use `leis_obter` with `incluir_tachado` to read the old text.
+6. A file that the service cannot read stays in the result, because nothing proves that it matches only in struck text.
+
+The check is in the service, not in the ripgrep adapter, because the core has the rules of struck text and has no file access (D2). On the development computer, the check of the 42,742 state files (459 MB) takes about 3 seconds. ripgrep stops at 20,000 files (D4), so a search checks at most 20,000 files.
+
+For struck text, one difference between the two engines stays. A phrase can have a struck part in the middle of it, in the same line. FTS5 finds the phrase, because the index does not have the struck part. ripgrep does not find it, because it reads the line with the struck part.
+
+### D30. Class of the text version
+
+`versao_texto` is free text. On 2026-12-06 the corpus has 8,462 different values in 1,587,263 files. `leis_obter` gave the notice "the text is not the compiled version" when the value did not have one of the words `compilad`, `atualizad`, `vigente` or `consolidad`. This rule was wrong in the two directions:
+
+- No notice for 72,354 norms whose value does not make sure that the text is compiled. `texto original (não consolidado)` (15,989 norms of Campinas, Valinhos, Paulínia and Vinhedo) has the word in a negation. `compilado quando disponível` (38,767 norms of ES and SE) and `pode conter texto compilado` (17,575 norms of RS) only tell that the text can be compiled.
+- A wrong notice for 37,144 norms with compiled text. Almost all of them have `com as alterações incorporadas` (10,699 norms of BCB) or `redação atual` (26,444 norms of MT).
+
+The service now reads the value into one of four classes:
+
+| Class | Rule | Norms on 2026-12-06 | Notice |
+| --- | --- | ---: | --- |
+| `original` | The first clause has a mark of original text, or a negated mark of compiled text. | 929,879 | The text is not the compiled version. |
+| `compilada` | The first clause has a mark of compiled text, and no clause has a caveat. | 285,934 | None. |
+| `incerta` | The first clause has no mark, or the value has a caveat. | 360,526 | It is not sure that the text is the compiled version. |
+| `sem_texto` | The value tells that the file is without the text. | 10,924 | The file does not have the text of the act. |
+
+1. Only the first clause, before the first `;`, tells what the text is. The next clauses are caveats, such as `não substitui o original publicado no Diário Oficial`. In the SAPL files, the next clause is a free note of the city council.
+2. In the first clause, the first mark wins: `texto consolidado pela fonte, que não publica o texto original desta norma` is compiled text.
+3. A caveat in any clause makes a compiled text `incerta`: `pode conter`, `quando disponível`, `não verificada`, `não certifica`, `não constam`.
+4. A value without a mark is `incerta`, for example `texto do Portal de Legislação da Bahia`. The notice tells that the value does not make sure of the compiled text. It does not tell that the text is the original.
+
+The rule is conservative: when it cannot decide, the result is `incerta` and the client gets a notice. A constitution with the value `10ª edição, 2024; texto compilado até EC 137, de 26/06/2024` is `incerta`, because the mark is not in the first clause. We tested a rule that also reads the marks of the next clauses. It changed 9 norms, and for some of them the result was wrong, because the note of the SAPL was about a different text. The index keeps the value as it is, so this change needs no new sync.
+
+### D31. Status of the source in `situacao_fonte`
+
+The collector of CONFAZ writes the note that the portal puts at the top of an act to the key `situacao_fonte`, for example `Sem eficácia em virtude de legislação posterior.` or `Revogado a partir de 01.01.16 pelo Conv. ICMS 155/15.`. These headers do not have the key `situacao`. On 2026-12-06, 896 files of `reguladores/confaz` have `situacao_fonte`: 737 with `revogada: true` and 159 with `revogada: null`. The index read only `situacao`. Thus, for these 159 acts, nothing in the item or in the notices told that the act is not in force. For the other 737, the result did not tell the act that revoked them.
+
+1. The status of a norm is now the key `situacao` or, when the header does not have it, the key `situacao_fonte`. No other folder of the corpus has `situacao_fonte`.
+2. The item shows the status in `situacao`. `leis_obter` gives the notice of the status as before, when the text of the status tells that the norm is not in force. All 896 acts get the notice.
+3. The filter `revogada` does not change (D25; D33 replaces this rule for `situacao`, but not for `situacao_fonte`): it does not read the status, because the status is free text. The 159 acts stay in the result of `revogada: false`, and the item shows the status.
+4. The derived summary (D8) does not use the line of the status. Before, 7 acts of CONFAZ without `ementa` had the note of the status as their summary.
+
+The index schema has version 5 for this change, so the sync makes an index of version 4 again from the local clone.
+
+### D32. Relations between norms
+
+In December 2026 the corpus got the relations between norms: which norm revokes, changes, adds to, regulates, rectifies, consolidates, succeeds, converts or mentions another one. They are in `federal/_relacoes/<kind>/<decade>.jsonl` (from the base of the Senate) and in `estaduais/_relacoes/<UF>.jsonl` (read by a program from the text of the state norms). On 2026-12-24 there are 118 files with 363,460 pairs of norms. The website of the corpus uses them for its notices, but the server did not read them. Thus an agent could read the original text of an act and not know that a later act changed it.
+
+1. The sync adds the folders `_relacoes` of the spheres in the scope to the sparse checkout. They are the only `_` folders in the checkout (D22). Thus git gets their contents in one request.
+2. The index keeps the git identifier of each file of relations, and the sync reads only the files that changed. For the states, it reads only the files of the states in the scope. For the federal sphere it reads all files, because a decree can revoke a law of a different folder. When a file cannot be read or has a different format, the relations in the index stay and the next sync tries again.
+3. The index has one row for each pair of norms, with the types in a bit mask and the provisions as JSON. A norm can be in a relation without being in the corpus or in the scope. The result then has `titulo: null` and `fora_do_indice: true`.
+4. The new tool `leis_relacoes` gives the list in the two directions, from the newest to the oldest, with a filter for the type and for the article. `leis_obter` gives a count, the notices and, for one article, the last five norms that changed it.
+5. The notices use the rules of the website:
+   - A revocation without a provision is of the full norm only when the norm is not in force or is a state norm. For a federal norm that is in force in the base, the part is not known.
+   - The norm that revoked is the first one that is not a provisional measure. If there are only provisional measures, it is the last one, because they were issued again each month until 2001.
+   - For compiled text, only the changes after the date of the copy count. For original text, all changes count. For text of an uncertain version, the notice tells that the text can be without them.
+   - When the corpus checked the text in the website of the Planalto after the change (`texto_conferido_em`), the notice is softer.
+6. The base does not have all relations. Each result tells this, and an empty result tells that it does not prove that the relation does not exist.
+
+With the federal folders of the main kinds, one state and the jurisprudence (202,974 norms), the sync reads the 92 files of relations in about 10 seconds. A page of `leis_relacoes` takes some milliseconds, and 0.13 s for the norm that acts on the most norms (11,770 in this index).
+
+### D33. One rule for "not in force"
+
+D25 and D31 kept the status out of the filter `revogada`. The corpus then got more fields: `vigente_fonte` (`false` in more than 7,000 norms that had no notice), and the status `Cancelado` in 346 records of jurisprudence that the filter did not see. The notice of the status had the opposite problem: it read the word `revogação` in `Sem revogação expressa` and gave a wrong notice for about 255,000 norms.
+
+1. The index has the column `sem_vigor`. The rule is the function `sem_vigor` of `scripts/catalogo_site.py`, so the server and the website give the same answer: `revogada: true`, `vigente_fonte: false`, `NotInForce` without `revogada: false`, or a `situacao` that starts with a word such as `Revogado`, `Cancelado` or `Declarada inconstitucional` and does not have `parcial`. The filter `revogada` reads only this column.
+2. `situacao_fonte` stays out of the rule, because the note of CONFAZ is often about one clause.
+3. `revogada: false` with `NotInForce` is an exception that a person checked in the corpus: the revocation was undone. The result tells this and gives `observacao_fonte`.
+4. The notice of the status ignores the negated forms. On 2026-12-24, only two federal norms still show `Não consta revogação expressa`, and in both the source marks the norm as not in force.
+5. `leis_obter` gives notices for the header fields `observacao_fonte`, `evidencia_revogacao`, `publicacoes_posteriores` and `anexos_nao_transcritos`, and for the notes that the converters write in the body, also when the client reads only one article.
+
+### D34. Text without invisible letters and with part of the CPF hidden
+
+The website of the corpus removes the letters that a person cannot see but an agent reads (zero-width spaces, direction marks and Unicode tags), because they can hide an order. It also hides part of the CPF numbers in acts such as pensions. The server now uses the same rules for the index, the tools and the resource. The soft hyphen stays. A result with a hidden CPF has a notice that the file and the source have the full number.
+
+### D35. Citations and summaries of the new jurisprudence
+
+The corpus now has 15,228 records of jurisprudence from the superior courts, the regional courts and the state courts.
+
+1. The citations accept `IRDR`, `IAC`, `PUIL`, `ADI`, `ADC`, `ADO`, `ADPF`, normative precedents and `OJ`, and courts such as `TJ-SP` and `TRF da 4ª Região`. An `OJ` without its section gives an error, because each section has its own numbers.
+2. `AI-5` and `Ato do Comando Supremo da Revolução nº 5` are in the same folder with the same number. The citation keeps the kind of the header to separate them. `AI` with a long number is an interlocutory appeal, not an institutional act.
+3. The summary of an action with more than one decision comes from the decision on the merits, not from the first one in the file. The summary of a TST precedent has the subject and the text in force, without the publication data and the history.
+
+### D36. Class for OCR text without a review
+
+The registry of pending integrity has a new state, `texto_por_ocr_sem_revisao`, with 21,589 norms on 2026-12-24. It fell into the class `outra`, whose notice tells that the text is preserved. It now has the class `ocr_sem_revisao`, and the notice tells that numbers, dates and names can have errors.
+
+The index schema has version 6 for D32 to D35, so the sync makes an older index again from the local clone.
+
 ## Consequences
 
 1. A new harness needs only a folder in `clients/`. The folder has guides for Claude Code, Codex, Grok, Antigravity and the GLM clients.
 2. The first sync of the default scope downloads the history and the federal files. Later syncs read only the changes.
 3. Body search without `LEIS_CORPO` needs ripgrep on the computer.
-4. The index does not prove that a norm is in force. The result always gives `fonte`, `versao_texto`, `baixado_em` and the notices of the source.
+4. The index and the relations do not prove that a norm is in force. The result always gives `fonte`, `versao_texto`, `baixado_em` and the notices of the source.

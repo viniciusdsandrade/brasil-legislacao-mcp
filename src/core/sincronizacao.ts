@@ -17,16 +17,27 @@ import {
   PASTA_DO_REGISTRO_DE_PENDENCIAS,
   type RegistroDePendencias,
 } from './integralidade.js';
+import {
+  arquivoDeRelacoesNoEscopo,
+  esferasDeRelacoesNoEscopo,
+  lerArquivoDeRelacoes,
+  pastaDasRelacoes,
+  type EsferaComRelacoes,
+} from './relacoes.js';
 import type { ArquivoDaArvore, GravadorIndice, LeitorArquivos, Mudanca, Relogio, RepositorioGit } from './portas.js';
-import type { RegistroAutoria, RegistroNorma } from './tipos.js';
+import type { RegistroAutoria, RegistroDeRelacoes, RegistroNorma } from './tipos.js';
 
 /**
+ * Versão 6: relações entre normas (pastas _relacoes), norma fora de vigor pela regra do site do
+ * acervo (coluna sem_vigor), ementa dos julgados pela decisão principal, títulos sem o código do
+ * Senado e textos sem letras invisíveis.
+ * Versão 5: situação que a fonte informa lida também do campo situacao_fonte (CONFAZ).
  * Versão 4: vigência segundo a fonte (forca_legal_fonte) e pendências de integralidade.
  * Versão 3: ementa dos registros de tribunal tirada das seções (Questão, Enunciado, Tese,
  * textoEmenta) ou do primeiro parágrafo do texto.
  * Versão 2: tribunal de jurisprudencia/outros-tribunais e falhas das pastas acima do escopo.
  */
-export const VERSAO_ESQUEMA = 4;
+export const VERSAO_ESQUEMA = 6;
 const TAMANHO_LOTE = 500;
 const LOTE_AUTORIA = 2_000;
 const LEITURAS_SIMULTANEAS = 16;
@@ -62,6 +73,8 @@ export interface RelatorioSync {
   normas: number;
   /** Normas no registro de pendências de integralidade do acervo. */
   pendencias: number;
+  /** Normas do índice de relações que agem sobre outras. */
+  relacoes: number;
   duracao_ms: number;
 }
 
@@ -79,13 +92,21 @@ function mesmoConjunto(a: readonly string[], b: readonly string[]): boolean {
   return a.length === b.length && a.every((item) => b.includes(item));
 }
 
-/** Pastas do sparse-checkout para o escopo num commit, sem as subpastas que nunca têm normas. */
+/**
+ * Pastas do sparse-checkout para o escopo num commit, sem as subpastas que nunca têm normas. As
+ * pastas de relações entram à parte: assim o git baixa os arquivos delas de uma vez, e não um a
+ * um quando o sync os lê.
+ */
 async function pastasDoCheckoutNoCommit(git: RepositorioGit, escopo: readonly string[], commit: string): Promise<string[]> {
   const pastas: string[] = [];
   for (const entrada of pastasDoCheckout(escopo)) {
     const subpastas: string[] = [];
     for await (const pasta of git.pastas(commit, entrada)) subpastas.push(pasta);
     for (const pasta of pastasDoCheckoutDaEntrada(entrada, subpastas)) pastas.push(pasta);
+  }
+  for (const esfera of esferasDeRelacoesNoEscopo(escopo)) {
+    const pasta = pastaDasRelacoes(esfera);
+    if ((await git.objetoDoArquivo(commit, pasta)) !== null) pastas.push(pasta);
   }
   return pastas.sort();
 }
@@ -300,6 +321,82 @@ async function sincronizarPendencias(deps: DependenciasSync, commit: string): Pr
   };
 }
 
+interface RelacoesDoSync {
+  /** Normas do índice de relações que agem sobre outras. */
+  total: number;
+  /** Este sync mudou alguma relação no índice. */
+  mudou: boolean;
+}
+
+/**
+ * Grava no índice as relações entre normas das esferas do escopo. Cada arquivo de relações tem o
+ * identificador do conteúdo no índice, e o sync só lê os que mudaram. Quando um arquivo não se lê
+ * ou não tem o formato esperado, as relações dele que estão no índice ficam, e o próximo sync
+ * tenta de novo.
+ */
+async function sincronizarRelacoes(deps: DependenciasSync, commit: string, escopo: readonly string[]): Promise<RelacoesDoSync> {
+  const { gravador } = deps;
+  const gravados = gravador.arquivosDeRelacoes();
+  const sobras = new Set(gravados.keys());
+  const mudados: Array<{ esfera: EsferaComRelacoes; caminho: string; objeto: string }> = [];
+  for (const esfera of esferasDeRelacoesNoEscopo(escopo)) {
+    const pasta = pastaDasRelacoes(esfera);
+    const arvore = await deps.git.objetoDoArquivo(commit, pasta);
+    if (arvore === null) {
+      // Um fork ou um commit antigo não tem a pasta. O aviso só vale quando as relações somem.
+      if ([...gravados.keys()].some((caminho) => caminho.startsWith(`${pasta}/`))) {
+        deps.log('aviso', 'o commit não tem mais a pasta de relações entre normas: as relações dela saem do índice', { pasta });
+      }
+      continue;
+    }
+    let arquivos: ArquivoDaArvore[];
+    try {
+      arquivos = await deps.git.listarArquivos(arvore);
+    } catch (erro) {
+      deps.log('aviso', 'não foi possível listar a pasta de relações entre normas: as relações dela no índice não mudaram', {
+        pasta,
+        erro: mensagemDe(erro),
+      });
+      for (const caminho of gravados.keys()) if (caminho.startsWith(`${pasta}/`)) sobras.delete(caminho);
+      continue;
+    }
+    for (const arquivo of arquivos) {
+      if (!arquivoDeRelacoesNoEscopo(esfera, arquivo.caminho, escopo)) continue;
+      const caminho = `${pasta}/${arquivo.caminho}`;
+      sobras.delete(caminho);
+      if (gravados.get(caminho) !== arquivo.objeto) mudados.push({ esfera, caminho, objeto: arquivo.objeto });
+    }
+  }
+  if (mudados.length > 0) deps.log('info', 'lendo as relações entre normas', { arquivos: mudados.length });
+  let mudou = false;
+  for (const { esfera, caminho, objeto } of mudados) {
+    let registros: RegistroDeRelacoes[] | null;
+    try {
+      registros = lerArquivoDeRelacoes(await deps.git.lerObjeto(objeto), esfera);
+    } catch (erro) {
+      deps.log('aviso', 'não foi possível ler um arquivo de relações entre normas: as relações dele no índice não mudaram', {
+        arquivo: caminho,
+        erro: mensagemDe(erro),
+      });
+      continue;
+    }
+    if (registros === null) {
+      deps.log('aviso', 'um arquivo de relações entre normas não tem o formato esperado: as relações dele no índice não mudaram', {
+        arquivo: caminho,
+      });
+      continue;
+    }
+    gravador.gravarRelacoes(caminho, objeto, registros);
+    mudou = true;
+  }
+  for (const caminho of sobras) {
+    gravador.removerRelacoes(caminho);
+    mudou = true;
+  }
+  if (mudou) gravador.podarRelacoes();
+  return { total: gravador.contarNormasComRelacoes(), mudou };
+}
+
 export async function sincronizar(deps: DependenciasSync, configuracao: ConfiguracaoSync): Promise<RelatorioSync> {
   const inicio = deps.relogio.agora().getTime();
   const escopo = normalizarEscopo(configuracao.escopo);
@@ -409,9 +506,10 @@ export async function sincronizar(deps: DependenciasSync, configuracao: Configur
   gravador.podarSignatarios();
 
   const pendencias = await sincronizarPendencias(deps, head);
+  const relacoes = await sincronizarRelacoes(deps, head, escopo);
 
   const houveMudanca =
-    processador.gravadas + processador.removidas + removidasEscopo + autorias > 0 || anterior !== head || pendencias.mudou;
+    processador.gravadas + processador.removidas + removidasEscopo + autorias > 0 || anterior !== head || pendencias.mudou || relacoes.mudou;
   const sincronizadoEm = deps.relogio.agora().toISOString();
   gravador.gravarMeta({
     versao_esquema: String(VERSAO_ESQUEMA),
@@ -438,6 +536,7 @@ export async function sincronizar(deps: DependenciasSync, configuracao: Configur
     corpo,
     normas: gravador.contarNormas(),
     pendencias: pendencias.total,
+    relacoes: relacoes.total,
     duracao_ms: deps.relogio.agora().getTime() - inicio,
   };
 }
